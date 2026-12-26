@@ -206,6 +206,10 @@ vpnServerRoutes.put('/:id', asyncHandler(async (req, res) => {
   }
 
   EventService.log('info', 'server.updated', `Изменены настройки ноды «${updates.name ?? server.name}»`, { kind: 'server', id });
+  if (interfaceChanged || updates.protocol !== undefined) {
+    const audit = { silent:true, service:protocol, port:Number(updates.awg_port ?? server.awg_port) || null };
+    EventService.log('info','vpn.config.updated',`Изменены параметры VPN на ноде №${id}`,{kind:'server',id},audit);
+  }
   res.json(serializeServer(selectServerWithCounts(id)));
 }));
 

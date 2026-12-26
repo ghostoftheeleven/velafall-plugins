@@ -397,6 +397,20 @@ test('Клиент UI: вкладка «Порты» отображает сни
   }
 });
 
+test('Новая установка начинает с трёх лёгких источников, повторная без параметров сохраняет выбор', async (t)=>{
+  const {api,calls}=fixture(t);
+  const install=modules=>api('post','/nodes/:id/install',{params:{id:'1'},body:{modules}});
+  const selected=()=>Object.entries(calls.filter(c=>c.mode==='install').at(-1).payload.config.modules).filter(([,v])=>v).map(([k])=>k).sort();
+  await install();
+  assert.deepEqual(selected(),['fim','ssh','systemd']);
+  await install({network:true,fim:false});
+  await install();
+  assert.deepEqual(selected(),['network','ssh','systemd']);
+  await assert.rejects(install({network:'false'}),{status:400});
+  await assert.rejects(install({network:false,ssh:false,systemd:false}),{status:400});
+  assert.equal(calls.filter(c=>c.mode==='install').length,3);
+});
+
 test('Установка агента передаёт большой payload через файл (SIRENA_PAYLOAD_FILE), не падая с Argument list too long', async (t) => {
   const { api, calls } = fixture(t);
   await api('post', '/nodes/:id/install', { params: { id: '1' }, body: { modules: { ssh: true, auditd: true } } });

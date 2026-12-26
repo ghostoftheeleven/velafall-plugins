@@ -1,4 +1,5 @@
 # Only validated data enters the local Sirena deployment script.
+import hashlib
 import ipaddress
 import tempfile
 
@@ -61,8 +62,12 @@ def execute(operation, p):
         validate_config(p['config'])
         content = {'config': p['config']}
         if mode == 'install':
-            require(p['version'] == VERSION)
-            content['agent'] = COLLECTOR
+            require(p['version'] in (VERSION, '1.4.4'))
+            collector, digest = (COLLECTOR, COLLECTOR_SHA256) if p['version'] == VERSION else (
+                LEGACY_COLLECTOR, LEGACY_COLLECTOR_SHA256)
+            require(hashlib.sha256(collector.encode()).hexdigest() == digest)
+            content['agent'] = collector
+            env['SIRENA_INSTALL_VERSION'] = p['version']
             env['SIRENA_MOD_AUDITD'] = str(int(p['config']['modules']['auditd']))
     elif mode == 'fail2ban-install':
         validate_fail2ban(p['fail2ban'])

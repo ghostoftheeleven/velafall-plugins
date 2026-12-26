@@ -7,10 +7,20 @@ import { XrayService } from '../../../services/xray.service.js';
 import { nodeProtocol } from '../../../utils/vless-params.js';
 import { ProvisionService } from '../../../services/provision.service.js';
 import { PartnerService } from '../../../services/partner.service.js';
+import { EventService } from '../../../services/event.service.js';
 import { asyncHandler, contentDisposition, HttpError, parseId } from '../../../utils/http.js';
 import { isPendingIp, pendingIp } from '../../../services/federation-client.service.js';
 
 export const clientsRouter = Router();
+
+// Record only the object ID. A client may carry a private key, UUID or
+// subscription token. Do not copy the request, config or user-supplied name.
+function recordAccess(serverId: number, clientId: number, action: 'created' | 'enabled' | 'disabled' | 'deleted') {
+  const verbs = { created: 'Создан', enabled: 'Включён', disabled: 'Отключён', deleted: 'Удалён' };
+  const context = { silent: true, service: 'client#' + clientId };
+  EventService.log('info', 'vpn.client.' + action, `${verbs[action]} VPN-клиент №${clientId} на ноде №${serverId}`,
+    { kind: 'server', id: serverId }, context);
+}
 
 /**
  * Клиент без приватного ключа — ключ нужен только в конфиге/QR
@@ -83,6 +93,7 @@ clientsRouter.post('/servers/:serverId/clients', asyncHandler(async (req, res) =
     return db.prepare('SELECT * FROM clients WHERE id = ?').get(result.lastInsertRowid) as unknown as ClientRow;
   });
 
+  recordAccess(serverId, newClient.id, 'created');
   if (server.remote_panel_id) {
     // Ждём, пока панель владельца выдаст IP, чтобы сразу показать конфиг и QR
     await ProvisionService.requestSync(serverId);
@@ -104,6 +115,7 @@ clientsRouter.put('/clients/:id', (req, res) => {
     const blocked = enabled === undefined ? client.owner_blocked : enabled ? 0 : 1;
     db.prepare('UPDATE clients SET name = ?, owner_blocked = ? WHERE id = ?').run(newName, blocked, id);
     if (blocked !== client.owner_blocked) {
+      recordAccess(client.server_id, id, blocked ? 'disabled' : 'enabled');
       PartnerService.audit(client.partner_id, blocked ? 'owner_blocked' : 'owner_unblocked', client.name, null);
       syncIfInstalled(client.server_id);
     }
@@ -112,6 +124,7 @@ clientsRouter.put('/clients/:id', (req, res) => {
 
   const newEnabled = enabled === undefined ? client.enabled : enabled ? 1 : 0;
   db.prepare('UPDATE clients SET name = ?, enabled = ? WHERE id = ?').run(newName, newEnabled, id);
+  if (newEnabled !== client.enabled) recordAccess(client.server_id, id, newEnabled ? 'enabled' : 'disabled');
   // На ноде партнёра имя видит и владелец, поэтому переименование тоже передаётся ему
   const remote = Boolean((db.prepare('SELECT remote_panel_id FROM servers WHERE id = ?').get(client.server_id) as Pick<ServerRow, 'remote_panel_id'> | undefined)?.remote_panel_id);
   if (newEnabled !== client.enabled || (remote && newName !== client.name)) syncIfInstalled(client.server_id);
@@ -128,6 +141,7 @@ clientsRouter.delete('/clients/:id', (req, res) => {
   }
 
   db.prepare('DELETE FROM clients WHERE id = ?').run(id);
+  recordAccess(client.server_id, id, 'deleted');
   syncIfInstalled(client.server_id);
 
   res.json({ success: true, message: 'Клиент удален' });

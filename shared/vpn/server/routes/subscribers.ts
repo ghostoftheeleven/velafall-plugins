@@ -684,6 +684,11 @@ subscribersRouter.put('/:id', asyncHandler(async (req, res) => {
   await syncServers(affectedServers);
 
   const updated = db.prepare('SELECT * FROM subscribers WHERE id = ?').get(subscriberId) as unknown as SubscriberRow;
+  if (updated.enabled !== subscriber.enabled) {
+    EventService.log('info', updated.enabled ? 'vpn.subscriber.enabled' : 'vpn.subscriber.disabled',
+      `${updated.enabled ? 'Открыт' : 'Отключён'} VPN-доступ пользователя №${subscriberId}`,
+      { kind: 'subscriber', id: subscriberId }, { silent: true });
+  }
   EventService.log('info', 'subscriber.updated', `Изменён пользователь «${name}»`, { kind: 'subscriber', id: subscriberId });
   res.json(serializeSubscriber(updated));
 }));

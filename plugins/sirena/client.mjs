@@ -1,6 +1,6 @@
 /**
  * Сирена — клиентский ESM-модуль плагина для Velafall Panel Runtime v2.
- * Глубокий мониторинг нод и мини-SIEM с активным реагированием.
+ * Локальная SIEM с переносимыми расследованиями.
  * Все запросы выполняются только в API плагина /api/p/sirena.
  */
 
@@ -43,6 +43,9 @@ const CAT_LABEL = {
   dns: 'DNS',
   malware: 'Антивирус',
   kernel: 'Ядро / OOM',
+  syslog: 'Syslog',
+  panel: 'Панель',
+  windows: 'Windows',
 };
 
 const NODE_STATUS_LABEL = {
@@ -100,16 +103,25 @@ const TG_LEVEL_LABEL = {
 
 const MODULES = [
   { key: 'ssh', label: 'SSH, Auth, PAM и Cron' },
-  { key: 'auditd', label: 'Auditd / Exec (автоустановка)' },
-  { key: 'network', label: 'Сеть, ядро/OOM и Firewall (fail2ban/UFW/nftables/iptables)' },
+  { key: 'auditd', label: 'Процессы (выборка /proc, доступный auditd)' },
+  { key: 'network', label: 'Сеть (ss), события ядра, OOM и межсетевого экрана' },
   { key: 'fim', label: 'FIM (целостность файлов)' },
-  { key: 'docker', label: 'Docker-события' },
+  { key: 'docker', label: 'Контейнеры, образы, сети и права Docker' },
   { key: 'systemd', label: 'Systemd и ClamAV' },
   { key: 'web', label: 'Веб, WordPress и WAF (Nginx/Apache/Caddy/Traefik/HAProxy/PHP-FPM/ModSecurity)' },
   { key: 'services', label: 'БД, почта и FTP (PG/MySQL/Redis/Mongo/ClickHouse/Mail/FTP)' },
   { key: 'vpn', label: 'VPN и прокси-ноды (Xray/VLESS, AmneziaWG/WG, Docker-прокси)' },
-  { key: 'docker_logs', label: 'Docker-сервисы (Stalwart, AdGuard, RustDesk, Midnight)' },
+  { key: 'docker_logs', label: 'Журналы Docker (Stalwart, AdGuard, RustDesk, Midnight)' },
 ];
+
+const STARTER = ['ssh','fim','systemd'];
+const COLLECTOR_PROFILES = [
+  ['basic','Базовый',STARTER],
+  ['vpn','Сеть и VPN',[...STARTER,'network','vpn']],
+  ['containers','Контейнеры',[...STARTER,'network','docker','docker_logs']],
+  ['full','Все модули',MODULES.map(m=>m.key)],
+];
+const moduleChecks = keys => Object.fromEntries(MODULES.map(m=>[m.key,keys.includes(m.key)]));
 
 const ICONS = {
   shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>',
@@ -267,16 +279,16 @@ function toCsv(rows) {
 
 function modalShell(innerHtml, { maxWidth = '42rem' } = {}) {
   return `<div data-modal-backdrop style="position:fixed;inset:0;z-index:60;background:rgb(0 0 0 / 0.65);display:flex;align-items:center;justify-content:center;padding:1rem;">
-    <div role="dialog" aria-modal="true" class="bg-card border border-line rounded-2xl w-full" style="max-width:${maxWidth};max-height:88vh;display:flex;flex-direction:column;box-shadow:var(--shadow-pop);">
+    <div role="dialog" aria-modal="true" aria-labelledby="sirena-dialog-heading" class="bg-card border border-line rounded-2xl w-full" style="max-width:${maxWidth};max-height:88vh;display:flex;flex-direction:column;box-shadow:var(--shadow-pop);">
       ${innerHtml}
     </div>
   </div>`;
 }
 
 function modalHeader(title, subtitle = '') {
-  return `<div class="flex items-center justify-between px-5 py-4 border-b border-line shrink-0">
+  return `<div class="flex items-center justify-between gap-2 px-5 py-4 border-b border-line shrink-0">
     <div class="min-w-0">
-      <div class="text-base font-semibold text-ink truncate">${esc(title)}</div>
+      <div id="sirena-dialog-heading" class="text-base font-semibold text-ink">${esc(title)}</div>
       ${subtitle ? `<div class="text-xs text-muted mt-0.5 truncate">${esc(subtitle)}</div>` : ''}
     </div>
     <button type="button" data-modal-close class="inline-flex min-h-10 min-w-10 items-center justify-center rounded-lg border border-line bg-soft text-muted btn-press" aria-label="Закрыть">${icon('x', 'h-4 w-4')}</button>
@@ -288,16 +300,273 @@ const BTN = 'min-h-10 inline-flex items-center gap-1.5 rounded-lg border border-
 const BTN_PRIMARY = 'min-h-10 inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 text-xs font-bold text-on-accent btn-press disabled:opacity-50';
 const BTN_BAD = 'min-h-10 inline-flex items-center gap-1.5 rounded-lg border border-line bg-soft px-3 text-xs text-bad btn-press disabled:opacity-50';
 
+// Стили автономного бандла. Новые классы Tailwind нельзя добавить в уже собранную панель.
+// Контейнерные запросы учитывают ширину рабочей области при открытом боковом меню.
+const STUDIO_CSS = `
+.sirena-v2 {color:var(--color-ink); min-width:0; overflow-wrap:anywhere; font-size:.875rem; line-height:1.5}
+.sirena-v2 :where(button,select,input,textarea) {min-width:0; max-width:100%}
+.sirena-v2 :where(button,summary,select,input,textarea):focus-visible {outline-offset:2px; outline:2px solid var(--color-brand)}
+.sirena-v2 :where(button:enabled) {cursor:pointer}
+.sirena-v2 :where(button:disabled) {opacity:.55}
+.sirena-v2 :where([role="dialog"]) {min-width:0; max-height:90dvh}
+.sirena-v2 #sirena-dialog-heading {display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden}
+.sirena-v2 [data-modal-close] {min-width:2.5rem; flex-shrink:0}
+.sirena-v2 [data-case-ev-search] {flex:1 1 16rem; min-width:min(100%,14rem)}
+.sirena-v2 :where(pre) {white-space:pre-wrap; overflow-wrap:anywhere; max-height:22rem; font-size:.8125rem; min-width:0}
+.sirena-v2 :where([data-modal-backdrop]) {overscroll-behavior:contain}
+.sv-area {container-type:inline-size}
+.sv-stack {display:flex; min-width:0; flex-direction:column; gap:1rem}
+.sv-stack.sv-tight {gap:.6rem}
+.sv-wrap,.sv-between {display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; min-width:0}
+.sv-between {justify-content:space-between}
+.sv-grow {flex:1 1 11rem; min-width:0}
+.sv-panel {background:var(--color-card); border:1px solid var(--color-line); border-radius:var(--radius-xl, .75rem); min-width:0; padding:1rem}
+.sv-title {font-size:.925rem; font-weight:650; color:var(--color-ink); line-height:1.4; margin:0}
+.sv-note,.sv-caption {font-weight:400; font-size:.75rem; color:var(--color-muted); line-height:1.6}
+.sv-caption {display:block; margin-top:.125rem}
+.sv-mono,.sv-data {font-family:var(--font-mono, 'JetBrains Mono', monospace); font-size:.8125rem; font-variant-numeric:tabular-nums}
+.sv-data {font-size:.75rem}
+.sv-error,.sv-tip,.sv-warning {background:var(--color-bad-soft); color:var(--color-bad); padding:.75rem; border-radius:.625rem; font-size:.8125rem}
+.sv-tip {color:var(--color-info); background:var(--color-info-soft)}
+.sv-warning {color:var(--color-warn); background:var(--color-warn-soft)}
+.sv-actions {display:flex; gap:.375rem; flex-wrap:wrap; align-items:center}
+.sv-actions > :is(button,input,select) {max-width:100%}
+.sv-link {color:var(--color-info); font-size:.8125rem; font-weight:500; text-align:left; padding:.25rem 0; min-height:2.5rem; background:transparent; border:0}
+.sirena-v2 [data-query-hints]:empty {display:none}
+.sv-link + .sv-link {margin-inline-start:.5rem}
+.sv-link:hover {text-decoration:underline; text-underline-offset:.2rem}
+.sv-area .sv-blank {color:var(--color-muted); font-size:.875rem; padding:1.125rem .25rem; text-align:left}
+.sv-facts {margin:0; display:grid; grid-template-columns:minmax(5rem,max-content) minmax(0,1fr); gap:.4rem 1rem; font-size:.8125rem}
+.sv-facts dt {color:var(--color-muted); font-size:.75rem}
+.sv-facts dd {margin:0; overflow-wrap:anywhere}
+.sv-line,.sv-headline {padding:.8rem 0; display:flex; flex-wrap:wrap; align-items:center; gap:.5rem 1rem; border-top:1px solid var(--color-line)}
+.sv-line:last-child {padding-bottom:0}
+.sv-headline {font-size:.75rem; color:var(--color-muted); border:0; padding-bottom:.25rem}
+.sv-list {display:flex; flex-direction:column; min-width:0}
+.sv-list > :first-child {border-top:0; padding-top:0}
+.sv-list > button {width:100%; min-height:2.5rem; text-align:left; padding:.75rem .4rem; border-top:1px solid var(--color-line); border-radius:.375rem}
+.sv-list > button:hover {background:var(--color-soft)}
+.sv-list > button:first-child {padding:.625rem .4rem; border-top:0}
+.sv-list > button:last-child {padding-bottom:.625rem}
+.sv-group {display:flex; align-items:stretch; flex-wrap:wrap; gap:.1875rem; background:var(--color-paper); padding:.1875rem; border-radius:.625rem; width:fit-content; max-width:100%; border:1px solid var(--color-line)}
+.sv-group button {min-height:2.25rem; border-radius:.4375rem; font-size:.8125rem; color:var(--color-muted); padding:.25rem .675rem; flex:1 0 auto; font-weight:500}
+.sv-group button:hover {color:var(--color-ink)}
+.sv-group button[aria-pressed=true] {color:var(--color-brand); background:var(--color-soft); font-weight:600}
+.sv-quick {display:inline-flex; align-items:center; min-height:2.25rem; background:var(--color-soft); border:1px solid var(--color-line); font-size:.75rem; border-radius:.5rem; text-align:left; padding:.35rem .625rem; font-weight:500}
+.sv-quick:hover {color:var(--color-brand)}
+.sv-label {display:flex; flex-direction:column; gap:.375rem; min-width:0; font-size:.75rem; font-weight:500; color:var(--color-muted)}
+.sv-label > :is(select,input,textarea) {width:100%; min-height:2.5rem; font-weight:400; line-height:1.4}
+.sv-label textarea {resize:vertical; max-height:25rem; tab-size:2}
+.sv-check {min-height:2.5rem; display:inline-flex; gap:.5rem; align-items:center; padding:.3rem .1rem; font-size:.8125rem; font-weight:500; color:var(--color-ink)}
+.sv-columns {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.75rem; min-width:0; align-items:end}
+.sv-columns.sv-small {grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr))}
+.sv-pair,.sv-aside {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; align-items:start}
+.sv-aside {grid-template-columns:minmax(0,1.55fr) minmax(17rem,1fr)}
+.sv-stat {display:block; margin:.125rem 0; font:600 1.15rem/1.35 var(--font-mono, monospace); font-variant-numeric:tabular-nums}
+.sv-meter {height:.375rem; border-radius:.25rem; background:var(--color-soft-2); overflow:hidden; width:100%}
+.sv-meter > span {display:block; height:100%; background:currentColor; border-radius:.25rem}
+.sv-lookup {display:grid; grid-template-columns:minmax(0,1fr) minmax(0,.82fr) minmax(0,1.3fr) auto; align-items:end; gap:.5rem}
+.sv-snippet {color:var(--color-muted); background:var(--color-paper); border:1px solid var(--color-line); padding:.75rem; border-radius:.5rem; font-size:.75rem; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--font-mono, monospace)}
+.sv-scroll {overflow:auto; overscroll-behavior:contain; max-height:23rem; min-width:0; padding:.125rem .25rem}
+.sv-file {display:flex; flex-direction:column; gap:.625rem; padding:.9rem; border-radius:.625rem; background:var(--color-paper); border:1px dashed var(--color-field-edge); min-width:0; font-size:.8125rem}
+.sv-code {font-family:var(--font-mono, monospace); font-size:.8125rem; line-height:1.6}
+.sv-counter {display:inline-flex; align-items:center; justify-content:center; font:600 .8125rem/1.5 var(--font-mono, monospace); font-variant-numeric:tabular-nums; min-width:2.375rem; border-radius:.5rem; padding:.25rem .5rem; background:var(--color-soft)}
+.sv-priority {display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:.7rem; align-items:center}
+.sv-mark {width:.5rem; height:.5rem; border-radius:50%; display:inline-block; flex:none; background:currentColor}
+.sv-help {color:var(--color-muted); font-size:.75rem}
+.sv-help summary {min-height:2.5rem; padding:.625rem 0; color:var(--color-brand); cursor:pointer; font-size:.8125rem; font-weight:500}
+.sv-divider {border:0; border-top:1px solid var(--color-line); margin:.125rem 0}
+.sv-trace {list-style:none; padding:0; margin:0; --space:.625rem}
+.sv-trace button {border:0; background:transparent; display:grid; grid-template-columns:4.5rem 1rem minmax(0,1fr) minmax(5rem,9rem) 1rem; align-items:center; gap:.675rem; width:100%; text-align:left; padding:var(--space) .5rem; border-radius:.5rem; --tone:var(--color-muted); line-height:1.35}
+.sv-trace button[data-type=rule] {--tone:var(--color-info)}
+.sv-trace button[data-type=panel] {--tone:var(--color-brand)}
+.sv-trace button[data-type=verify] {--tone:var(--color-warn)}
+.sv-trace button:hover {background:var(--color-soft)}
+.sv-trace button[aria-pressed=true] {background:color-mix(in srgb,var(--tone) 9%,var(--color-card))}
+.sv-trace time {color:var(--color-muted); font-size:.75rem; font-family:var(--font-mono, monospace); font-variant-numeric:tabular-nums}
+.sv-trace .sv-track {align-self:stretch; position:relative; display:grid; place-items:center; color:var(--tone)}
+.sv-trace .sv-track::before {content:''; position:absolute; inset:calc(0px - var(--space)) auto; width:1px; background:var(--color-line)}
+.sv-trace li:first-child .sv-track::before {top:50%}
+.sv-trace li:last-child .sv-track::before {bottom:50%}
+.sv-trace .sv-mark {position:relative}
+.sv-trace [data-type=panel] .sv-mark {border-radius:.125rem}
+.sv-trace [data-type=verify] .sv-mark {border-radius:.075rem; transform:rotate(45deg)}
+.sv-trace .sv-tag {color:var(--tone); text-align:right; font-size:.75rem; font-weight:550}
+.sv-trace .sv-arrow {justify-self:center; width:7px; height:7px; border-right:1.5px solid var(--color-muted); border-bottom:1.5px solid var(--color-muted); transform:rotate(-45deg)}
+.sv-trace [aria-pressed=true] .sv-arrow {transform:rotate(45deg); border-color:var(--tone)}
+.sv-trace-detail {background:var(--color-paper); padding:.85rem; border-radius:.75rem}
+@container(max-width:46rem) {
+  .sv-pair,.sv-aside {grid-template-columns:minmax(0,1fr)}
+  .sv-lookup {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .sv-lookup > :nth-child(3) {grid-column:1/-1}
+  .sv-lookup > :last-child {grid-column:1/-1; justify-self:start}
+}
+@container(max-width:35rem) {
+  .sv-panel {padding:.8rem}
+  .sv-group {width:100%}
+  .sv-group button,.sv-quick {min-height:2.5rem}
+  .sv-trace button {grid-template-columns:3.85rem .75rem minmax(0,1fr) .6rem; gap:.25rem .5rem; padding-inline:.25rem}
+  .sv-trace time {grid-row:1/3; grid-column:1}
+  .sv-trace .sv-track {grid-row:1/3; grid-column:2}
+  .sv-trace .sv-tag {grid-row:2; grid-column:3; text-align:left}
+  .sv-trace .sv-arrow {grid-row:1/3; grid-column:4}
+  .sv-priority {grid-template-columns:auto minmax(0,1fr)}
+  .sv-priority > :nth-child(3) {grid-column:2; justify-self:start}
+}
+@container(max-width:25rem) {
+  .sv-group:has(button:nth-child(4)) button {flex-basis:40%}
+}
+@container(max-width:21rem) {
+  .sv-facts {grid-template-columns:minmax(0,1fr); gap:.2rem}
+  .sv-facts dt:not(:first-child) {margin-top:.4rem}
+  .sv-lookup {grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:40rem) {
+  .sirena-v2 [data-modal-backdrop] {padding:.4rem!important}
+  .sirena-v2 [role=dialog] > div {padding: .8rem}
+  .sirena-v2 .sv-label > :is(select,input,textarea) {font-size:1rem}
+}
+`;
+
+const ORIGINS = { live:'Linux', panel:'Панель', windows:'Windows', import:'Импорт', archive:'Архив' };
+const HUNT_ORIGINS = {live:'Рабочие данные', import:'Импорт', archive:'Архив', all:'Все источники'};
+const ENTITY_LABELS = {ip:'IP-адрес', user:'Пользователь', process:'Процесс', file:'Файл', host:'Сервер', container:'Контейнер'};
+const ENTITY_FIELDS = {ip:'source.ip', user:'user', process:'process', file:'file', host:'host', container:'entity_id'};
+const FIELD_LABELS = {
+  event_type:'Тип события', src_ip:'IP источника', username:'Пользователь', server_id:'Сервер', category:'Категория',
+  severity:'Критичность', country:'Страна', asn:'ASN', src_port:'Порт источника', dst_ip:'IP назначения', dst_port:'Порт назначения',
+  process_name:'Процесс', pid:'PID', file_path:'Файл', mitre_tactic:'Тактика MITRE', mitre_technique:'Техника MITRE',
+  actor_key:'Идентификатор субъекта', entity_id:'Идентификатор объекта', origin:'Источник', source_origin:'Исходный источник', title:'Заголовок', summary:'Описание',
+  cmdline:'Командная строка', raw_log:'Исходная запись', match_text:'В тексте',
+};
+const ALL_KEYS = Object.keys(FIELD_LABELS);
+const GROUP_KEYS = ALL_KEYS.filter(key => !['title','summary','cmdline','raw_log','match_text'].includes(key));
+const HUNT_LABELS = {...FIELD_LABELS,id:'Номер события',count:'Число повторов',server_label:'Имя сервера',details_json:'Подробности JSON'};
+const NUMERIC_KEYS = ['id','count','server_id','pid','asn','src_port','dst_port'];
+const HUNT_FIELDS = {src_port:'source.port',asn:'source.asn',dst_ip:'destination.ip',dst_port:'destination.port',event_type:'event.type', username:'user', src_ip:'source.ip', country:'source.country', server_id:'host', process_name:'process', file_path:'file'};
+const QUERY_OPS = {'=':'равно','!=':'не равно','~':'содержит','^=':'начинается с','$=':'заканчивается на'};
+const RULE_OPS = {'=':'','!=':'neq','~':'contains','^=':'startswith','$=':'endswith'};
+const list = value => Array.isArray(value) ? value : [];
+const rowsOf = dict => Object.entries(dict);
+const empty = text => `<p class="sv-blank">${esc(text)}</p>`;
+const errorNotice = text => text ? `<div class="sv-error" role="alert">${esc(text)}</div>` : '';
+const help = text => `<div class="sv-note">${esc(text)}</div>`;
+const pill = (value,tone='muted') => `<span class="sv-counter text-${tone}">${esc(value)}</span>`;
+const isEvidence = item => !item?.origin || ['live','panel','windows'].includes(item.origin);
+const isLinux = item => (!item?.origin || item.origin === 'live') && Number(item?.server_id) > 0;
+const riskTone = risk => num(risk)>=80 ? 'bad' : num(risk)>=50 ? 'warn' : 'muted';
+
+function utcStamp(value, part = 'full') {
+  const ms = typeof value === 'number' ? value : Date.parse(value || '');
+  if (!Number.isFinite(ms)) return '—';
+  const iso = new Date(ms).toISOString();
+  if (part === 'clock') return iso.slice(11,19);
+  if (part === 'date') return iso.slice(0,10);
+  if (part === 'field') return iso.slice(0,16);
+  return iso.slice(0,19).replace('T',' ') + ' UTC';
+}
+
+function utcInput(value) {
+  if (!value) return '';
+  const stamp = Date.parse(value + 'Z');
+  if (!Number.isFinite(stamp)) throw new Error('Проверьте время в UTC.');
+  return new Date(stamp).toISOString();
+}
+
+function checkPeriod(from,to) {
+  if (from && to && Date.parse(from) > Date.parse(to)) throw new Error('Начало периода должно быть раньше окончания.');
+}
+
+function fmtBytes(value) {
+  if (value == null || !Number.isFinite(Number(value))) return '—';
+  const units = ['Б','КиБ','МиБ','ГиБ','ТиБ'];
+  let amount = Number(value), i = 0;
+  while (Math.abs(amount) >= 1024 && i < units.length - 1) { amount /= 1024; i++; }
+  return amount.toLocaleString('ru-RU',{maximumFractionDigits:2}) + ' ' + units[i];
+}
+
+function svOptions(options,selected) {
+  return options.map(([key,label]) => `<option value="${esc(key)}"${String(key) === String(selected) ? ' selected' : ''}>${esc(label)}</option>`).join('');
+}
+
+function svField(key,label,value,options=null,attrs='') {
+  const common = `data-sv-field="${esc(key)}" class="${INPUT_CLS}" ${attrs}`;
+  const control = options ? `<select ${common}>${svOptions(options,value)}</select>`
+    : `<input ${common} value="${esc(value)}" />`;
+  return `<label class="sv-label"><span>${esc(label)}</span>${control}</label>`;
+}
+
+function svText(key,label,value,attrs='') {
+  return `<label class="sv-label"><span>${esc(label)}</span><textarea data-sv-field="${esc(key)}" class="${INPUT_CLS} sv-code" spellcheck="false" ${attrs}>${esc(value)}</textarea></label>`;
+}
+
+function svCheck(key,label,checked,attrs='') {
+  return `<label class="sv-check"><input type="checkbox" data-sv-field="${esc(key)}" ${checked ? 'checked' : ''} ${attrs}/>${esc(label)}</label>`;
+}
+
+function svBtn(action,label,value='',cls=BTN,disabled=false,extra='') {
+  return `<button type="button" class="${cls}" data-sv="${esc(action)}" data-value="${esc(value)}"${disabled ? ' disabled' : ''} ${extra}>${esc(label)}</button>`;
+}
+
+function svTabs(action,label,items,current) {
+  return `<div class="sv-group" role="group" aria-label="${esc(label)}">${items.map(([id,text])=>svBtn(action,text,id,'btn-press',false,`aria-pressed="${id===current}"`)).join('')}</div>`;
+}
+
+function svFacts(data) {
+  const content = data.filter(([,v])=>v!==null && v!==undefined && v!=='')
+    .map(([k,v,mono]) => `<dt>${esc(k)}</dt><dd${mono?' class="sv-mono"':''}>${esc(v)}</dd>`).join('');
+  return content ? `<dl class="sv-facts">${content}</dl>` : '';
+}
+
+function svPager(action,offset,total,size=PAGE_SIZE) {
+  const start = num(offset);
+  return `<div class="sv-between"><span class="sv-note">${fmtNum(total ? start+1 : 0)}–${fmtNum(Math.min(start+size,total))} из ${fmtNum(total)}</span>
+    <div class="sv-actions">${svBtn(action,'Назад',Math.max(0,start-size),BTN,!start)}${svBtn(action,'Вперёд',start+size,BTN,start+size>=total)}</div></div>`;
+}
+
+function svSignal(data) {
+  return `<span class="sv-counter text-${riskTone(data.risk)}" title="Оценка риска">${data.risk == null ? '—' : fmtNum(data.risk)}</span>`;
+}
+
+function svOrigin(item) {
+  const origin = item.origin || 'live';
+  return `<span class="text-xs ${isEvidence(item)?'text-muted':'text-warn'}">${esc(ORIGINS[origin] || origin)}</span>`;
+}
+
+function svGroup(group) {
+  return Object.entries(group || {}).map(([key,v]) => `${FIELD_LABELS[key] || key} · ${v}`).join(' / ');
+}
+
+function downloadBinary(data,filename,mime='application/octet-stream') {
+  if (!data || typeof data !== 'string') throw new Error('Пустой файл.');
+  const raw = atob(data);
+  const bytes = new Uint8Array(raw.length);
+  for (let i=0;i<raw.length;i++) bytes[i] = raw.charCodeAt(i);
+  downloadBlob(filename,bytes,mime);
+}
+
+function bytesAsBase64(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let raw = '';
+  for (let i=0;i<bytes.length;i+=0x4000) raw += String.fromCharCode(...bytes.subarray(i,i+0x4000));
+  return btoa(raw);
+}
+
 const SECTIONS = [
   { id: 'overview', label: 'Обзор' },
-  { id: 'security', label: 'Центр безопасности' },
-  { id: 'analytics', label: 'Аналитика' },
-  { id: 'events', label: 'События' },
   { id: 'alerts', label: 'Инциденты' },
-  { id: 'ports', label: 'Порты' },
+  { id: 'events', label: 'События' },
+  { id: 'entities', label: 'Объекты' },
+  { id: 'rules', label: 'Правила' },
+  { id: 'analytics', label: 'Аналитика' },
+  { id: 'security', label: 'Центр безопасности' },
+  { id: 'sources', label: 'Источники' },
   { id: 'nodes', label: 'Ноды' },
+  { id: 'ports', label: 'Порты' },
   { id: 'response', label: 'Реагирование' },
 ];
+
+const OPERATOR_SECTIONS = new Set(['overview','alerts','events','entities']);
 
 const EMPTY_EVENTS_FILTER = {
   server_id: '',
@@ -308,13 +577,17 @@ const EMPTY_EVENTS_FILTER = {
   q: '',
   alert_id: '',
   alert_label: '',
+  from: '',
+  to: '',
+  linked: '',
   offset: 0,
 };
 
 // Панель перемонтирует клиентский модуль при смене ctx.section (PluginWorkspaceView),
 // поэтому фильтр перехода в «События» и список нод передаём через состояние уровня модуля.
 let pendingEventsFilter = null;
-let cachedNodes = [];
+// При реальном переходе панель пересоздаёт представление. Передаём только параметры, без выгрузок и результатов.
+let pendingStudio = null;
 let nextMountId = 0;
 
 export function mount(container, ctx) {
@@ -324,12 +597,21 @@ export function mount(container, ctx) {
   let autoRefresh = true;
   let loading = false;
   let loadError = '';
+  let modalOpener = null;
+
+  let sessionRole = ctx.readOnly ? 'guest' : ctx.role || null;
+  let sectionRequest = 0;
+  let nodesRequest;
+  const isAdmin = () => sessionRole === 'admin';
+  const canRead = () => isAdmin() || (sessionRole === 'operator' && OPERATOR_SECTIONS.has(section));
+  const shouldPoll = () => canRead() && section !== 'rules' && section !== 'sources' && section !== 'entities'
+    && !(section === 'events' && eventView === 'hunt');
 
   const security = { priority: '', data: null, request: 0, page: 0, kind: 'daily', report: 'daily', node: '', hours: {} };
   let overview = null;
   let windows = [];
   const windowsDraft = new Map();
-  let nodes = cachedNodes.length ? cachedNodes.map((n) => ({ ...n })) : [];
+  let nodes = [];
   let blockData = { blocks: [], active: 0, page: 0, total: 0, countries: [] };
   const blockFilters = { node: '', country: '', term: '', group: '1' };
   const blockSelection = new Map();
@@ -341,7 +623,8 @@ export function mount(container, ctx) {
   let exclusions = [];
   let settings = null;
 
-  const hasPendingFilter = section === 'events' && pendingEventsFilter && (Date.now() - pendingEventsFilter.ts) < 10000;
+  const hasPendingFilter = section === 'events' && pendingEventsFilter && pendingEventsFilter.role===ctx.role &&
+    (Date.now() - pendingEventsFilter.ts) < 10000;
   const initialEventsFilter = hasPendingFilter
     ? { ...EMPTY_EVENTS_FILTER, ...pendingEventsFilter.filter, offset: 0 }
     : { ...EMPTY_EVENTS_FILTER };
@@ -349,11 +632,43 @@ export function mount(container, ctx) {
 
   const eventsState = {
     events: [], total: 0, loaded: false,
-    filter: initialEventsFilter,
+    filter: initialEventsFilter, request: 0,
   };
+
+  let eventView = 'feed';
+  const hunt = {
+    q:'', origin:'live', from:'', to:'', import_id:null, result:null, offset:0,
+    saved:null, name:'', error:'', request:0, pending:false, committed:null,
+    condition:{field:'event_type',op:'=',value:'',join:'AND'}, savedError:'',
+  };
+  const entity = {kind:'ip',q:'',days:7,offset:0,data:null,detail:null,selected:'',request:0,history:[]};
+  const detection = {data:null, editor:null, versions:null, view:'rules', sigma:'', behavior:null, query:'', error:''};
+  const sources = {
+    view:'quality', data:null, archives:null, policy:null, inspection:null, error:'', result:null,
+    archivePage:0, archiveOffset:0, archiveTotal:0, archiveRequest:0,
+    importer:{name:'',format:'jsonl',text:'',mapping:''}, fileName:'',
+  };
+
+  const transition = pendingStudio?.section === section && pendingStudio.role===ctx.role && Date.now() - pendingStudio.ts < 10000
+    ? pendingStudio.options : null;
+  pendingStudio = null;
+
+  function applyStudioTransition(options) {
+    if (!options) return;
+    if (options.hunt) {
+      eventView = 'hunt';
+      Object.assign(hunt, {from:'',to:'',origin:'live',import_id:null,offset:0,result:null,committed:null,error:''},options.hunt);
+    }
+    if (options.entity) Object.assign(entity,{offset:0,history:[],detail:null,q:''},options.entity);
+    if (options.rule) startRuleEditor(options.rule,null,options.replay);
+    if (options.sources) sources.view = options.sources;
+    if (options.caseId) hunt.caseId = options.caseId;
+  }
+  applyStudioTransition(transition);
+
   const alertsState = {
     alerts: [], total: 0, counts: { open: 0, ack: 0, investigating: 0, contained: 0, resolved: 0, false_positive: 0 }, loaded: false,
-    sshSummary: null,
+    sshSummary: null, request: 0,
     filter: { status: 'open', severity: '', server_id: '', offset: 0 },
   };
   const portsState = {
@@ -369,6 +684,8 @@ export function mount(container, ctx) {
   let automation = { rules: [], decisions: [] };
   let mitreMatrix = [];
   const analyticsState = {
+    inline: false,
+    fetching: false,
     country: '',
     hour: '',
     days: 7,
@@ -411,31 +728,59 @@ export function mount(container, ctx) {
 
   function nodeName(serverId) {
     const node = nodes.find((n) => Number(n.server_id) === Number(serverId));
-    return node?.name || `#${serverId}`;
+    const servers = ctx.getServers?.() ?? ctx.servers;
+    const fallback = list(servers).find(row=>!row.remote_panel_id && Number(row.id)===Number(serverId));
+    return node?.name || fallback?.name || `#${serverId}`;
   }
 
   function toast(msg, type) {
     ctx.toast?.(msg, type);
   }
 
+  function switchStudio(next, options) {
+    closeAllModals();
+    applyStudioTransition(options);
+    if (section !== next && ctx.onNavigateSection) pendingStudio = {section:next,ts:Date.now(),role:ctx.role,options};
+    navigate(next);
+  }
+
   function navigate(next) {
     if (!SECTIONS.some((s) => s.id === next)) return;
     if (next !== 'events') pendingEventsFilter = null;
+    if (next !== section) { loadError = ''; clearTimeout(onInputDebounced.timer); }
     if (next !== 'response') { blockSelection.clear(); clearTimeout(blockTimer); }
+    const remount = next !== section && ctx.version && ctx.onNavigateSection;
     section = next;
-    try { ctx.onNavigateSection?.(next); } catch { /* noop */ }
-    render();
-    void loadSection();
+    try { ctx.onNavigateSection?.(next); } catch { /* локальная навигация */ }
+    // Панель меняет раздел перемонтированием. Не запускаем с прежнего экрана
+    // второй поиск или чтение архива. При автономном встраивании грузим здесь.
+    if (remount) {
+      setTimeout(()=>{ if (!disposed && section===next) void loadSection(); },0);
+    } else void loadSection();
   }
 
-  function openEventsWithFilter(patch) {
+  function openEventsWithFilter(patch,fromAnalytics=false) {
     const nextFilter = { ...EMPTY_EVENTS_FILTER, ...patch, offset: 0 };
+    if ((section === 'analytics' || fromAnalytics) && !patch.alert_id) {
+      const now = new Date();
+      nextFilter.from = new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()-analyticsState.days+1)).toISOString();
+      nextFilter.to = now.toISOString();
+    } else if (section === 'overview' && !patch.alert_id) {
+      nextFilter.from = new Date(Date.now()-86400000).toISOString();
+      nextFilter.to = new Date().toISOString();
+    }
+    if (!isAdmin() && !nextFilter.alert_id) {
+      openHunt(nextFilter.src_ip ? 'source.ip = ' + JSON.stringify(nextFilter.src_ip) :
+        nextFilter.category ? 'category = ' + JSON.stringify(nextFilter.category) : '', {from:nextFilter.from,to:nextFilter.to});
+      return;
+    }
+    eventView = 'feed';
     eventsState.filter = nextFilter;
     eventsState.events = [];
     eventsState.total = 0;
     eventsState.loaded = false;
     if (section !== 'events') {
-      pendingEventsFilter = { filter: { ...nextFilter }, ts: Date.now(), fromMountId: mountId };
+      if (ctx.onNavigateSection) pendingEventsFilter = { filter: { ...nextFilter }, ts: Date.now(), role:ctx.role, fromMountId: mountId };
       navigate('events');
     } else {
       pendingEventsFilter = null;
@@ -448,19 +793,27 @@ export function mount(container, ctx) {
 
   async function loadSection(silent = false) {
     if (disposed) return;
-    const securityRequest = section === 'security' ? ++security.request : null;
-    if (!silent) loading = true;
-    if (!silent) render();
+    const request = ++sectionRequest;
+    const stale = () => disposed || request !== sectionRequest;
+    if (!silent) { loading = true; render(); }
     try {
+      if (!sessionRole) {
+        const session = await apiFetch(ctx,'/session');
+        if (stale()) return;
+        // Старые автономные встраивания без version знали только readOnly.
+        sessionRole = session?.role || (ctx.version ? 'guest' : 'admin');
+      }
+      if (!canRead()) return;
+      if (sessionRole === 'operator' && section === 'events' && !eventsState.filter.alert_id) eventView = 'hunt';
       if (section === 'overview') {
         const data = await apiFetch(ctx, '/overview');
-        if (disposed) return;
+        if (stale()) return;
         overview = data;
         if (Array.isArray(data?.nodes)) nodes = mergeNodes(data.nodes);
       } else if (section === 'security') {
         const params = new URLSearchParams({ kind: security.kind, node: security.node });
         const data = await apiFetch(ctx, '/security?' + params);
-        if (disposed || securityRequest !== security.request) return;
+        if (stale()) return;
         security.data = data;
         nodes = mergeNodes(data.nodes);
         if (security.node && !data.nodes.some(n => String(n.server_id) === security.node)) {
@@ -468,11 +821,27 @@ export function mount(container, ctx) {
           return loadSection(true);
         }
       } else if (section === 'events') {
-        await loadEvents();
+        if (eventView === 'hunt') {
+          if (!hunt.saved) void loadSavedSearches();
+          await runHunt(hunt.offset);
+        } else await loadEvents();
       } else if (section === 'analytics') {
         await loadAnalytics(silent);
       } else if (section === 'alerts') {
         await loadAlerts();
+      } else if (section === 'entities') {
+        await loadEntities();
+      } else if (section === 'rules') {
+        const data = await apiFetch(ctx,'/detection');
+        if (stale()) return;
+        detection.data = data;
+        if (!detection.behavior) detection.behavior = {...data.behavior};
+      } else if (section === 'sources') {
+        const data = await apiFetch(ctx,'/sources');
+        if (stale()) return;
+        sources.data = data;
+        if (!sources.policy && data.storage?.policy) sources.policy = structuredClone(data.storage.policy);
+        if (sources.view === 'archives') await loadArchives();
       } else if (section === 'ports') {
         await loadPorts();
       } else if (section === 'nodes') {
@@ -481,22 +850,21 @@ export function mount(container, ctx) {
           apiFetch(ctx, '/fail2ban').catch(() => ({ nodes: [] })),
           apiFetch(ctx, '/hygiene').catch(() => ({ nodes: [] })),
         ]);
-        if (disposed) return;
+        if (stale()) return;
         nodes = Array.isArray(data?.nodes) ? data.nodes : [];
-        cachedNodes = nodes.map(n => ({...n}));
         windows = data?.windows || [];
         fail2banNodes = Array.isArray(f2b?.nodes) ? f2b.nodes : [];
         hygieneNodes = Array.isArray(hyg?.nodes) ? hyg.nodes : [];
       } else if (section === 'response') {
         await Promise.all([loadBlocks(), loadExclusions(), loadSettings(), loadRules(), loadAutomation()]);
       }
+      if (stale()) return;
+      if (!nodes.length && ['response','ports','alerts','events','rules'].includes(section)) void loadNodesQuiet();
       loadError = '';
     } catch (err) {
-      if (!disposed && (securityRequest === null || securityRequest === security.request)) {
-        loadError = errText(err, 'Не удалось загрузить данные');
-      }
+      if (!stale()) loadError = errText(err, 'Не удалось загрузить данные');
     } finally {
-      if (!disposed && (securityRequest === null || securityRequest === security.request)) {
+      if (!stale()) {
         loading = false;
         render();
       }
@@ -506,14 +874,14 @@ export function mount(container, ctx) {
   function mergeNodes(list) {
     const byId = new Map(nodes.map((n) => [Number(n.server_id), n]));
     for (const n of list) byId.set(Number(n.server_id), { ...byId.get(Number(n.server_id)), ...n });
-    const merged = [...byId.values()];
-    cachedNodes = merged.map((n) => ({ ...n }));
-    return merged;
+    return [...byId.values()];
   }
 
   async function loadEvents() {
+    const request = ++eventsState.request;
+    checkPeriod(eventsState.filter.from,eventsState.filter.to);
     const data = await apiFetch(ctx, `/events?${eventsQueryString()}`);
-    if (disposed) return;
+    if (disposed || request !== eventsState.request) return;
     if (pendingEventsFilter && pendingEventsFilter.fromMountId !== mountId) {
       pendingEventsFilter = null;
     }
@@ -523,15 +891,17 @@ export function mount(container, ctx) {
       eventsState.filter.alert_label = String(data.alert.title);
     }
     eventsState.loaded = true;
-    if (!nodes.length) void loadNodesQuiet();
   }
 
   async function loadNodesQuiet() {
+    if (nodesRequest || sessionRole === 'guest') return;
+    nodesRequest = apiFetch(ctx, isAdmin() ? '/nodes' : '/overview');
     try {
-      const data = await apiFetch(ctx, '/nodes');
+      const data = await nodesRequest;
       if (disposed) return;
-      nodes = mergeNodes(Array.isArray(data?.nodes) ? data.nodes : []);
-    } catch { /* noop */ }
+      nodes = mergeNodes(list(data?.nodes));
+      if (nodes.length && !hasOpenModal()) render();
+    } catch { nodesRequest = null; }
   }
 
   async function loadAnalytics(silent = false) {
@@ -557,7 +927,19 @@ export function mount(container, ctx) {
     }
   }
 
+  async function overviewAnalysis() {
+    if (!isAdmin() || analyticsState.fetching || section!=='overview') return;
+    analyticsState.inline = analyticsState.fetching = true;
+    render();
+    try { await loadAnalytics(); }
+    finally {
+      analyticsState.fetching = false;
+      if (!disposed && section==='overview') render();
+    }
+  }
+
   async function loadAlerts() {
+    const request = ++alertsState.request;
     const f = alertsState.filter;
     const params = new URLSearchParams();
     if (f.status && f.status !== 'all') params.set('status', f.status);
@@ -566,7 +948,7 @@ export function mount(container, ctx) {
     params.set('limit', String(PAGE_SIZE));
     params.set('offset', String(f.offset));
     const data = await apiFetch(ctx, `/alerts?${params.toString()}`);
-    if (disposed) return;
+    if (disposed || request !== alertsState.request) return;
     alertsState.alerts = Array.isArray(data?.alerts) ? data.alerts : [];
     alertsState.total = num(data?.total, alertsState.alerts.length);
     if (data?.counts) {
@@ -581,7 +963,6 @@ export function mount(container, ctx) {
     }
     alertsState.sshSummary = data?.ssh_summary && num(data.ssh_summary.alerts) > 0 ? data.ssh_summary : null;
     alertsState.loaded = true;
-    if (!nodes.length) void loadNodesQuiet();
   }
 
   async function loadBlocks() {
@@ -646,22 +1027,23 @@ export function mount(container, ctx) {
       id: alertId,
       loading: true,
       data: null,
-      tab: 'timeline',
+      tab: 'timeline', order:'fact', traceId:null, tracePage:null, draft:{},
       searchQ: '',
       searchCategory: '',
       searchDone: false,
       searchResults: [],
       selectedEventIds: new Set(),
     };
+    const pending = modals.caseDetail;
     render();
     try {
       const data = await apiFetch(ctx, `/alerts/${alertId}`);
-      if (disposed || modals.caseDetail?.id !== alertId) return;
+      if (disposed || modals.caseDetail!==pending) return;
       modals.caseDetail.data = data;
       modals.caseDetail.loading = false;
       render();
     } catch (err) {
-      if (disposed) return;
+      if (disposed || modals.caseDetail!==pending) return;
       toast(errText(err, 'Не удалось загрузить карточку инцидента'), 'error');
       modals.caseDetail = null;
       render();
@@ -694,20 +1076,29 @@ export function mount(container, ctx) {
       overview: 'Безопасность серверов', security: 'Центр безопасности', analytics: 'Аналитика',
       alerts: 'Инциденты безопасности', events: 'Лента событий', ports: 'Порты нод',
       nodes: 'Серверы и агенты', response: 'Реагирование и правила',
+      entities: 'Объекты', rules:'Правила обнаружения', sources:'Источники и хранение',
     };
     let primary = '';
     if (!ctx.readOnly) {
       if (section === 'alerts') primary = `<button type="button" data-open-new-case class="${BTN_PRIMARY}">Новое расследование</button>`;
+      if (section === 'rules' && !detection.editor) primary = svBtn('rule-new','Создать правило','',BTN_PRIMARY);
       if (section === 'ports') primary = `<button type="button" data-ports-scan-all class="${BTN_PRIMARY}" ${isBusy('ports-scan') ? 'disabled' : ''}>${isBusy('ports-scan') ? 'Сканирование…' : 'Сканировать все ноды'}</button>`;
       if (section === 'nodes' && nodes.length) primary = `<button type="button" data-hygiene-scan-all class="${BTN_PRIMARY}" ${isBusy('hygiene-all') ? 'disabled' : ''}>${isBusy('hygiene-all') ? 'Проверка…' : 'Аудит Linux'}</button>`;
     }
-    return `<header class="flex flex-wrap items-center justify-between gap-3">
-      <h2 class="text-xl font-semibold text-ink">${titles[section]}</h2>
+    const infrastructure = [['sources','Источники'],['nodes','Ноды'],['ports','Порты']];
+    const subnav = infrastructure.some(([id])=>id===section)
+      ? `<nav class="sv-wrap" aria-label="Инфраструктура">${infrastructure.map(([id,name])=>
+        `<button class="${section===id?BTN_PRIMARY:BTN}" type="button" data-nav="${id}" ${section===id?'aria-current="page"':''}>${name}</button>`).join('')}</nav>`
+      : section==='analytics'?`<div><button class="sv-link" type="button" data-nav="overview">← К сводке</button></div>`:'';
+    return `${subnav}<header class="flex flex-wrap items-center justify-between gap-3">
+      <h2 class="text-xl font-semibold text-ink">${section === 'events' && eventView === 'hunt' ? 'Охота за угрозами' : section === 'overview' ? 'Что требует внимания' : titles[section]}</h2>
       <div class="flex flex-wrap items-center gap-2">
+        ${shouldPoll() ? `
         <button type="button" data-toggle-autorefresh class="${BTN} ${autoRefresh ? 'text-brand' : ''}" aria-pressed="${autoRefresh}" aria-label="Автообновление каждые 15 секунд">
           Автообновление ${autoRefresh ? '15 с' : 'выкл'}
-        </button>
-        <button type="button" data-refresh class="${BTN}" ${loading ? 'disabled' : ''}>${icon('refresh', 'h-4 w-4')}Обновить</button>
+        </button>` : ''}
+        ${section === 'events' && eventView === 'hunt' || section === 'rules' && detection.editor ? '' :
+          `<button type="button" data-refresh class="${BTN}" ${loading ? 'disabled' : ''}>${icon('refresh', 'h-4 w-4')}Обновить</button>`}
         ${primary}
       </div>
     </header>`;
@@ -1060,8 +1451,8 @@ export function mount(container, ctx) {
     const installed = num(s.installed_nodes);
     const total = num(s.total_nodes);
 
-    if (!installed && overview.windows?.length) return renderWindows(overview.windows,true);
-    if (installed === 0) {
+    const pulse = overview.sirena || {};
+    if (installed === 0 && !overview.windows?.length && !s.events_24h && !list(pulse.priority).length && !list(pulse.signals).length && !s.open_alerts) {
       return `<div class="bg-card border border-line rounded-2xl p-6 text-center space-y-4">
         <div class="flex justify-center text-info">${icon('shield', 'h-4 w-4')}</div>
         <div class="text-lg font-semibold text-ink">Подключите первый сервер</div>
@@ -1069,16 +1460,20 @@ export function mount(container, ctx) {
           Подключите агент Windows для мониторинга защиты или Linux для сбора событий и реагирования.
         </div>
         <div class="flex justify-center">
-          <button type="button" data-nav="nodes" class="${BTN_PRIMARY}">${icon('server', 'h-4 w-4')}Выбрать сервер</button>
+          ${isAdmin() ? `<div class="sv-wrap">
+            <button type="button" data-nav="nodes" class="${BTN_PRIMARY}">${icon('server', 'h-4 w-4')}Выбрать сервер</button>
+            ${svBtn('sources','Импортировать журнал','import')}
+            ${svBtn('sources','Открыть архив .sirena','package')}
+          </div>` : '<button type="button" data-nav="alerts" class="'+BTN+'">Открыть инциденты</button>'}
         </div>
       </div>`;
     }
 
     const kpis = `<div class="grid grid-cols-2 lg:grid-cols-4 rounded-xl overflow-hidden border border-line" style="background:var(--color-line);gap:1px">
       ${statCard('Открытые инциденты', fmtNum(s.open_alerts), `Критических ${num(s.critical_alerts)}, высоких ${num(s.high_alerts)}`, 'alert', num(s.critical_alerts) ? 'text-bad' : num(s.open_alerts) ? 'text-warn' : 'text-ok', 'alerts')}
-      ${statCard('Активные агенты Linux', `${running} / ${installed}`, `Всего нод в панели ${total}`, 'server', running === installed ? 'text-ok' : 'text-warn', 'nodes')}
-      ${statCard('События за 24 ч', fmtNum(s.events_24h), 'На серверах Linux', 'activity', 'text-info', 'events')}
-      ${statCard('Заблокировано IP', fmtNum(s.active_blocks), 'Активные блокировки', 'ban', 'text-muted', 'response')}
+      ${statCard('Активные агенты Linux', `${running} / ${installed}`, `Всего нод в панели ${total}`, 'server', running === installed ? 'text-ok' : 'text-warn', isAdmin() ? 'nodes' : '')}
+      ${statCard('События за 24 ч', fmtNum(s.events_24h), 'По времени события', 'activity', 'text-info', 'events')}
+      ${statCard('Заблокировано IP', fmtNum(s.active_blocks), 'Активные блокировки', 'ban', 'text-muted', isAdmin() ? 'response' : '')}
     </div>`;
 
     const timeline = Array.isArray(overview.timeline_24h) ? overview.timeline_24h : [];
@@ -1104,13 +1499,18 @@ export function mount(container, ctx) {
         </div>
       </div>
       <div style="display:flex;align-items:flex-end;gap:2px;height:120px;margin-top:12px;">${bars || '<div class="text-xs text-faint">Нет данных</div>'}</div>
+      ${timeline.length ? `<div class="sv-between sv-note sv-data mt-2">
+        <span>${esc(timeline[0].hour)} UTC</span>
+        <span>Пик · ${fmtNum(Math.max(...timeline.map(item=>num(item.total))))}</span>
+        <span>${esc(timeline.at(-1).hour)} UTC</span>
+      </div>` : ''}
     </div>`;
 
     const topIps = Array.isArray(overview.top_ips) ? overview.top_ips : [];
     const topIpsHtml = `<div class="bg-card border border-line rounded-2xl p-4">
-      <div class="text-sm font-semibold text-ink">Топ атакующих IP (24ч)</div>
+      <div class="text-sm font-semibold text-ink">IP источников за 24 часа</div>
       <div class="mt-3 space-y-2">
-        ${topIps.length === 0 ? '<div class="text-xs text-faint">Атакующих IP не обнаружено</div>' : topIps.slice(0, 8).map((row) => {
+        ${topIps.length === 0 ? '<div class="text-xs text-faint">Нет источников с важными событиями</div>' : topIps.slice(0, 8).map((row) => {
           const blocked = num(row.blocked) > 0 || row.blocked === true;
           return `<div class="flex items-center justify-between gap-2 flex-wrap">
             <div class="flex items-center gap-2 min-w-0">
@@ -1121,7 +1521,7 @@ export function mount(container, ctx) {
               <span class="font-mono text-xs text-muted tabular-nums">${fmtNum(row.count)}</span>
               ${blocked
                 ? '<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium bg-bad-soft text-bad">Заблокирован</span>'
-                : (ctx.readOnly ? '' : `<button type="button" data-block-ip="${esc(row.ip)}" class="inline-flex items-center rounded-lg border border-line bg-soft px-2 py-1 text-xs text-bad btn-press">Заблокировать</button>`)}
+                : (!isAdmin() ? '' : `<button type="button" data-block-ip="${esc(row.ip)}" class="inline-flex items-center rounded-lg border border-line bg-soft px-2 py-1 text-xs text-bad btn-press">Заблокировать</button>`)}
             </div>
           </div>`;
         }).join('')}
@@ -1148,38 +1548,65 @@ export function mount(container, ctx) {
       </div>
     </div>`;
 
-    const recent = Array.isArray(overview.recent_alerts) ? overview.recent_alerts : [];
-    const recentHtml = `<div class="bg-card border border-line rounded-2xl p-4">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="text-sm font-semibold text-ink">Последние инциденты</div>
-        <button type="button" data-nav="alerts" class="${BTN}">Все инциденты</button>
+    const priority = Array.isArray(pulse.priority) ? pulse.priority : list(overview.recent_alerts);
+    const queue = `<section class="sv-panel sv-stack">
+      <div class="sv-between">
+        <h3 class="sv-title">В первую очередь</h3>
+        <button type="button" data-nav="alerts" class="sv-link">Все инциденты →</button>
       </div>
-      <div class="mt-3 space-y-2">
-        ${recent.length === 0 ? '<div class="text-xs text-faint">Открытых инцидентов нет</div>' : recent.slice(0, 6).map((a) => `
-          <div class="space-y-2 border-t border-line pt-3">
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2 flex-wrap">
-                ${sevBadge(a.severity)}
-                <span class="text-sm text-ink break-all">${esc(a.title || 'Инцидент')}</span>
-              </div>
-              <div class="mt-1 text-xs text-faint">${esc(a.server_name || nodeName(a.server_id))} · ${fmtAgo(a.last_seen || a.updated_at || a.created_at)}${a.src_ip ? ` · <span class="font-mono">${esc(a.src_ip)}</span>` : ''}</div>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <button type="button" data-alert-events="${Number(a.id)}" data-alert-server="${Number(a.server_id)}" data-alert-ip="${esc(a.src_ip || '')}" class="min-h-10 inline-flex items-center rounded-lg border border-line bg-soft px-2 text-xs text-ink btn-press">События</button>
-              ${!ctx.readOnly && a.src_ip ? `<button type="button" data-block-ip="${esc(a.src_ip)}" data-block-server="${Number(a.server_id)}" class="min-h-10 inline-flex items-center rounded-lg border border-line bg-soft px-2 text-xs text-bad btn-press">Заблокировать IP</button>` : ''}
-            </div>
-          </div>`).join('')}
-      </div>
-    </div>`;
-
-    return `<div class="space-y-4">
-      ${kpis}
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-        ${recentHtml}
-        <div class="space-y-4 min-w-0">${chart}${renderWindows(overview.windows,true)}</div>
+      <div class="sv-list">${priority.length ? priority.slice(0,6).map(a => `<button type="button" class="sv-priority btn-press" data-open-case="${num(a.id)}">
+          ${a.risk != null ? svSignal(a) : sevBadge(a.severity)}
+          <span>
+            <strong>${esc(a.title || 'Инцидент')}</strong>
+            <span class="sv-caption">${esc([a.server_name || nodeName(a.server_id),a.src_ip,a.status && ALERT_STATUS_LABEL[a.status],a.last_seen_at && fmtAgo(a.last_seen_at)].filter(Boolean).join(' · '))}</span>
+            ${a.reason ? `<span class="sv-caption">${esc(a.reason)}</span>` : ''}
+          </span>
+          ${a.risk != null ? sevBadge(a.severity) : '→'}
+        </button>`).join('') : empty('Открытых инцидентов нет.')}</div>
+      <div class="sv-wrap">${svBtn('hunt-open','Искать события','','sv-link')}
+        ${isAdmin() ? svBtn('sources','Открыть архив .sirena','package','sv-link') : ''}</div>
+    </section>`;
+    const issues = [
+      ['Разрывов в данных',pulse.gaps,'quality'],['Отстающих источников',pulse.lagging,'quality'],
+      ['Неотправленных уведомлений',pulse.undelivered,'quality'],
+      ['Неработающих агентов',Math.max(0,installed-running),'quality'],
+    ].filter(([,n])=>num(n)>0);
+    const warnings = issues.length ? `<div class="sv-warning sv-between" role="status">
+      <span>${issues.map(([label,n])=>esc(label)+' · '+fmtNum(n)).join('  /  ')}</span>
+      ${isAdmin()?svBtn('sources','Проверить источники','quality'):''}</div>` : '';
+    const signals = list(pulse.signals);
+    const related = signals.length ? `<section class="sv-panel sv-stack sv-tight">
+      <div class="sv-between"><h3 class="sv-title">Изменения поведения</h3>
+        <button type="button" data-nav="entities" class="sv-link">Все объекты →</button></div>
+      <div class="sv-list">${signals.slice(0,5).map((signal,index)=>`<button type="button" data-sv="signal" data-value="${index}" class="sv-line btn-press">
+        ${svSignal(signal)}
+        <span class="sv-grow"><strong>${esc(signal.value || ENTITY_LABELS[signal.kind] || signal.kind)}</strong>
+          <span class="sv-caption">${esc(signal.reason)}</span>
+          <span class="sv-caption">${esc([signal.server_id && nodeName(signal.server_id), fmtAgo(signal.ts)].filter(Boolean).join(' · '))}</span>
+        </span>
+        <span aria-hidden="true">→</span>
+      </button>`).join('')}</div>
+    </section>` : '';
+    return `<div class="sv-stack">
+      ${kpis}${warnings}
+      ${pulse.storage_paused ? `<div role="alert" class="sv-warning sv-between">
+        <span>Приём событий приостановлен из-за размера базы. При ротации буфера на нодах возможны потери.</span>
+        ${isAdmin()?svBtn('sources','Проверить хранение','storage'):''}</div>` : ''}
+      <div class="sv-aside">
+        <div class="sv-stack">${queue}${priority.length>2 ? related : ''}</div>
+        <div class="sv-stack">${chart}${priority.length<=2 ? related : ''}${isAdmin()?renderWindows(overview.windows,true):''}</div>
       </div>
       ${disclosure(container, 'sources', 'Источники и категории за сутки',
         `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">${topIpsHtml}${catsHtml}</div>`)}
+      ${isAdmin()?`<section class="sv-stack sv-panel">
+        <div class="sv-between">
+          <h3 class="sv-title">Карта и аналитика</h3>
+          <div class="sv-wrap">${svBtn('overview-analysis',analyticsState.fetching?'Загрузка…':analyticsState.inline?'Обновить анализ':'Показать', '', BTN, analyticsState.fetching)}
+            ${analyticsState.inline ? svBtn('overview-collapse','Свернуть','','sv-link') : ''}
+          </div>
+        </div>
+        ${analyticsState.inline ? renderAnalytics() : help('Карта, динамика и техники MITRE ATT&CK загружаются по запросу.')}
+      </section>`:''}
     </div>`;
   }
 
@@ -1614,10 +2041,1556 @@ export function mount(container, ctx) {
 
   // ---------- События ----------
 
+  // ---------- Поиск по событиям ----------
+  function openHunt(q, options={}, caseId=null) {
+    switchStudio('events', {hunt:{q, ...options, caseId}});
+  }
+
+  function renderEventWorkspace() {
+    const choices = isAdmin() || eventsState.filter.alert_id
+      ? svTabs('event-view','Режим поиска',[['feed','Лента'],['hunt','Охота']],eventView) : '';
+    const back = eventView === 'hunt' && hunt.caseId
+      ? `<button type="button" class="${BTN}" data-open-case="${num(hunt.caseId)}">← Вернуться к делу #${num(hunt.caseId)}</button>` : '';
+    return `<div class="sv-stack">
+      <div class="sv-between">${choices}${back}
+        ${sessionRole === 'operator' ? help('Режим оператора. Чувствительные поля скрыты.') : ''}
+      </div>
+      ${eventView === 'feed' ? renderEvents() : renderHunt()}
+    </div>`;
+  }
+
+  async function loadSavedSearches() {
+    if (hunt.loadingSaved) return;
+    hunt.loadingSaved = true;
+    try {
+      const data = await apiFetch(ctx,'/hunt/saved');
+      hunt.saved = list(data?.items);
+      hunt.savedError = '';
+    } catch (error) {
+      hunt.savedError = errText(error,'Не удалось получить сохранённые запросы');
+    } finally {
+      hunt.loadingSaved = false;
+      if (!disposed && section==='events' && eventView==='hunt') render();
+    }
+  }
+
+  // Новая правка не отправляет запрос и не может стать правилом на основе старой выдачи.
+  function invalidateHunt() {
+    hunt.result = null;
+    hunt.committed = null;
+    hunt.error = '';
+    hunt.offset = 0;
+    hunt.request++;
+    hunt.pending = false;
+    const target = container.querySelector('[data-hunt-result]');
+    if (target) target.innerHTML = help('Запрос изменён. Нажмите «Найти» для обновления результатов.');
+    const submit = container.querySelector('[data-sv="hunt-run"]');
+    if (submit) { submit.disabled = false; submit.textContent = 'Найти'; }
+  }
+
+  async function runHunt(offset=0) {
+    const request = ++hunt.request;
+    hunt.pending = true;
+    hunt.error = '';
+    if (!offset) hunt.result = null;
+    const current = {q:hunt.q.trim(),origin:hunt.origin,limit:PAGE_SIZE,offset};
+    try {
+      checkPeriod(hunt.from,hunt.to);
+      if ((hunt.from || hunt.to) && /\bLAST\s+\d+[mhd]\s*$/i.test(current.q)) {
+        throw new Error('Для точного периода уберите LAST или очистите поля времени.');
+      }
+      if (hunt.from) current.from = hunt.from;
+      if (hunt.to) current.to = hunt.to;
+      if (hunt.import_id && hunt.origin === 'import') current.import_id = num(hunt.import_id);
+      // Фиксируем границы первого ответа при переходе между страницами.
+      if (offset && hunt.committed && hunt.result?.from && hunt.result?.to) {
+        current.q = current.q.replace(/\bLAST\s+\d+[mhd]\s*$/i,'').trim();
+        current.from = hunt.result.from;
+        current.to = hunt.result.to;
+      }
+      render();
+      const data = await apiPost(ctx,'/hunt',current);
+      if (disposed || request !== hunt.request) return;
+      // Для архива и импорта область поиска главнее полей исходной записи.
+      if (['import','archive'].includes(current.origin) && Array.isArray(data?.events)) {
+        data.events = data.events.map(ev=>({...ev,origin:current.origin}));
+      }
+      hunt.result = data || {};
+      hunt.offset = offset;
+      hunt.committed = current;
+    } catch (error) {
+      if (disposed || request !== hunt.request) return;
+      hunt.error = errText(error,'Поиск не выполнен');
+      hunt.result = null;
+    } finally {
+      if (!disposed && request === hunt.request) { hunt.pending = false; render(); }
+    }
+  }
+
+  function entityButton(kind,value,label,caseId=null) {
+    if (!Object.hasOwn(ENTITY_LABELS,kind) || value == null || value==='') return '';
+    return svBtn('entity-open',label || String(value),value,'sv-quick',false,
+      `data-kind="${kind}"${caseId?' data-case="'+num(caseId)+'"':''} title="${esc(ENTITY_LABELS[kind])}"`);
+  }
+
+  function eventButtons(ev,caseId=null) {
+    if (!isEvidence(ev)) return '';
+    return [
+      entityButton('ip',ev.src_ip,'',caseId),
+      ev.dst_ip!==ev.src_ip ? entityButton('ip',ev.dst_ip,ev.dst_ip && '→ '+ev.dst_ip,caseId) : '',
+      entityButton('user',ev.username,'',caseId),
+      entityButton('process',ev.process_name,'',caseId), entityButton('file',ev.file_path,'',caseId),
+      ev.server_id ? entityButton('host',ev.server_id,ev.server_name || nodeName(ev.server_id),caseId) : '',
+      ev.entity_id && ev.category==='docker' ? entityButton('container',ev.entity_id,'',caseId) : '',
+    ].join('');
+  }
+
+  function studioEventRows(rows,action) {
+    return `<div class="sv-list">${rows.map((event,index)=>`<button type="button" class="sv-line btn-press" data-sv="${action}" data-value="${index}">
+      <span class="sv-grow">
+        <span class="sv-wrap">${sevBadge(event.severity)} ${svOrigin(event)}
+          <span class="sv-note sv-data">${esc(utcStamp(evTs(event)))}</span>
+          ${num(event.count)>1 ? pill('×'+fmtNum(event.count)) : ''}
+        </span>
+        <span class="block mt-1 text-sm font-medium">${esc(event.title || event.event_type || 'Событие')}</span>
+        <span class="sv-caption">${esc([event.server_name || (event.server_id ? nodeName(event.server_id) : ''),event.event_type,event.src_ip,event.username,event.process_name].filter(Boolean).join(' · '))}</span>
+        ${event.context_note ? `<span class="sv-caption">${esc(event.context_note)}</span>` : ''}
+      </span>
+      <span class="text-muted" aria-hidden="true">→</span>
+    </button>`).join('')}</div>`;
+  }
+
+  function renderHuntResult() {
+    if (hunt.pending) return help('Ищем события…');
+    if (hunt.error) return errorNotice(hunt.error);
+    const result = hunt.result;
+    if (!result) return help('Нажмите «Найти» для просмотра событий.');
+    const count = num(result.total);
+    return `<section class="sv-panel sv-stack">
+      <div class="sv-between">
+        <div><h3 class="sv-title">События · ${fmtNum(count)}${result.truncated ? '+' : ''}</h3>
+          ${help([result.from && utcStamp(result.from),result.to && utcStamp(result.to),result.elapsed_ms!=null && fmtNum(result.elapsed_ms)+' мс'].filter(Boolean).join(' · '))}</div>
+        ${isAdmin() && result.rule ? svBtn('hunt-rule','Создать правило') : ''}
+      </div>
+      ${result.truncated ? '<div class="sv-warning">Достигнут лимит просмотра. Сократите период для точного результата.</div>' : ''}
+      ${isAdmin() && !result.rule && hunt.q.trim() ? help('В правило можно перенести запрос с одним набором совместимых условий.') : ''}
+      ${list(result.events).length ? studioEventRows(result.events,'hunt-event') : empty('Совпадений нет. Измените период или условия поиска.')}
+      ${count>PAGE_SIZE || hunt.offset ? svPager('hunt-page',hunt.offset,count) : ''}
+    </section>`;
+  }
+
+  function huntFields() {
+    const allowed = ALL_KEYS.filter(key=>key!=='match_text' && (isAdmin() || !['cmdline','raw_log','summary'].includes(key)));
+    return allowed.concat(['id','count','server_label'],isAdmin()?['details_json']:[]);
+  }
+
+  // Дополняем последний токен локально. Полная проверка синтаксиса остаётся на сервере.
+  function queryHints() {
+    if (!hunt.q || hunt.result || hunt.pending) return [];
+    const q = hunt.q;
+    const fields = huntFields();
+    const prefix = q.match(/[\w.]*$/)[0].toLowerCase();
+    const before = q.slice(0,q.length-prefix.length);
+    const candidates = (values,base=before,part=prefix) => values
+      .filter(token=>token.toLowerCase().startsWith(part)).slice(0,5)
+      .map(token=>({token,q:base+token+' '}));
+    if (/(?:^|\s)LAST\s+$/i.test(before)) return candidates(['15m','24h','7d','30d']);
+    const cohorts = ['live','import'].includes(hunt.origin) ? ['FIRST process','ACROSS 2 HOSTS'] : [];
+    if (cohorts.length && /(?:^|\s)FIRST\s+$/i.test(before)) return candidates(['process']);
+    if (cohorts.length && /(?:^|\s)ACROSS\s+$/i.test(before)) return candidates(['2 HOSTS','3 HOSTS']);
+    if (cohorts.length && /(?:^|\s)ACROSS\s+\d+\s+$/i.test(before)) return candidates(['HOSTS']);
+    if (cohorts.length && /(?:^|\s)(FIRST\s+process|ACROSS\s+\d+\s+HOSTS)\s+$/i.test(before)) return candidates(hunt.from || hunt.to ? [] : ['LAST']);
+    if (/^\s*$|(?:\bAND\s+|\bOR\s+|\(\s*)$/i.test(before)) {
+      return candidates(fields.map(key=>HUNT_FIELDS[key] || key).concat(before.trim()?[]:cohorts));
+    }
+    const value = before.match(/(?:^|\s|\()([\w.]+)\s*(?:!=|\^=|\$=|=|~)\s*$/);
+    if (value) {
+      const field = fields.find(k=>(HUNT_FIELDS[k] || k)===value[1] || value[1]===k);
+      const values = {origin:Object.keys(ORIGINS),source_origin:['live','windows','panel'],event_type:['ssh_login','ssh_failed','drift_ssh_key'],category:Object.keys(CAT_LABEL),severity:Object.keys(SEV_LABEL)};
+      return candidates(values[field] || []);
+    }
+    if (!prefix) {
+      const name = before.match(/(?:^|\s|\()([\w.]+)\s+$/)?.[1];
+      const field = fields.find(k=>(HUNT_FIELDS[k] || k)===name || k===name);
+      if (field) return candidates(NUMERIC_KEYS.includes(field)?['=','!=']:Object.keys(QUERY_OPS));
+    }
+    if (/\s$/.test(before) && !/\bLAST\s+\d+[mhd]\s*$/i.test(before)) {
+      return candidates((hunt.from || hunt.to ? ['AND','OR'] : ['AND','OR','LAST']).concat(cohorts));
+    }
+    return [];
+  }
+
+  function renderQueryHints() {
+    return queryHints().map(({token},i)=>svBtn('hunt-hint',token,i,'sv-quick sv-code')).join('');
+  }
+
+  function renderHunt() {
+    const b = hunt.condition;
+    const fields = huntFields();
+    const op = rowsOf(QUERY_OPS).filter(([id])=> !NUMERIC_KEYS.includes(b.field) || ['=','!='].includes(id));
+    const builder = `<div class="sv-stack sv-tight">
+      <div class="sv-lookup">
+        ${svField('hunt-field','Поле',b.field,fields.map(key=>[key,HUNT_LABELS[key]]))}
+        ${svField('hunt-op','Оператор',b.op,op)}
+        ${svField('hunt-value','Значение',b.value,null,NUMERIC_KEYS.includes(b.field)?'type="number" step="1"':'maxlength="300" placeholder="Например, ssh_login"')}
+        ${svBtn('hunt-add','Добавить условие')}
+      </div>
+      <div class="sv-wrap">
+        ${svTabs('hunt-join','Как соединять условия',[['AND','И'],['OR','Или']],b.join)}
+        ${help('Условия вставляются перед FIRST, ACROSS и LAST. Для группировки используйте скобки.')}
+      </div>
+      <div class="sv-actions">
+        ${svBtn('hunt-example','Изменения в /etc','files','sv-quick')}
+        ${svBtn('hunt-example','Новые процессы','first','sv-quick')}
+        ${svBtn('hunt-example','Один IP на нескольких нодах','across','sv-quick')}
+      </div>
+      ${help('FIRST process ищет первый запуск на ноде в доступной истории. ACROSS 2 HOSTS требует один IP на двух и более нодах с известным номером. Оба режима работают в основном журнале и импорте.')}
+      <div class="sv-note">${fields.map(key=>esc(HUNT_FIELDS[key] || key)).join(' · ')}</div>
+    </div>`;
+    const saved = `<div class="sv-stack sv-tight">
+      <div class="sv-columns">
+        ${svField('hunt-name','Название поиска',hunt.name,null,'maxlength="80" placeholder="Входы администраторов"')}
+        <div>${svBtn('hunt-save','Сохранить запрос','',BTN,isBusy('hunt-save'))}</div>
+      </div>
+      ${help('Сохраняются условия, LAST и источник. Точные даты и номер загруженного файла действуют только сейчас.')}
+      ${errorNotice(hunt.savedError)}
+      ${hunt.savedError ? svBtn('hunt-saved-reload','Повторить') : ''}
+      <div class="sv-list">${list(hunt.saved).map((item,i)=>`<div class="sv-line"><div class="sv-grow">
+          <strong>${esc(item.name)}</strong> ${help(HUNT_ORIGINS[item.origin] || item.origin)}
+          <span class="sv-data">${esc(item.q || 'Все события')}</span></div>
+          ${svBtn('hunt-saved-open','Открыть',i)}${svBtn('hunt-saved-delete','Удалить',i,BTN_BAD,isBusy('hunt-delete'))}
+        </div>`).join('')}</div>
+    </div>`;
+    const period = `<div class="sv-columns">
+      ${svField('hunt-from','Начало, UTC',hunt.from ? utcStamp(hunt.from,'field') : '',null,'type="datetime-local"')}
+      ${svField('hunt-to','Конец, UTC',hunt.to ? utcStamp(hunt.to,'field') : '',null,'type="datetime-local"')}
+      <div>${svBtn('hunt-reset-time','Очистить период')}</div>
+    </div>`;
+    return `<div class="sv-stack">
+      <section class="sv-panel sv-stack sv-tight">
+        ${svText('query','Запрос',hunt.q,'rows="3" maxlength="2048" placeholder="event.type = ssh_login AND user = root LAST 7d"')}
+        <div class="sv-actions" role="group" aria-label="Подсказки к запросу" data-query-hints>${renderQueryHints()}</div>
+        <div class="sv-between"><div class="sv-actions">
+          ${[['15m','15 минут'],['24h','24 часа'],['7d','7 дней'],['30d','30 дней']].map(([duration,label])=>svBtn('hunt-period',label,duration,'sv-quick')).join('')}
+          ${svBtn('hunt-example','Пример','0','sv-link')}
+        </div>${help('Ctrl + Enter · по умолчанию 24 часа')}</div>
+        <div class="sv-between">
+          <select aria-label="Источник данных" data-sv-field="hunt-origin" class="${INPUT_CLS}" style="width:auto">${svOptions(rowsOf(HUNT_ORIGINS),hunt.origin)}</select>
+          ${hunt.import_id ? svBtn('hunt-clear-import','Загрузка #'+hunt.import_id+' ×','','sv-quick') : ''}
+          ${hunt.from||hunt.to ? help([hunt.from&&utcStamp(hunt.from),hunt.to&&utcStamp(hunt.to)].filter(Boolean).join(' — ')) : ''}
+          <div class="sv-actions">${svBtn('hunt-clear','Сбросить')}${svBtn('hunt-run',hunt.pending?'Поиск…':'Найти','',BTN_PRIMARY,hunt.pending)}</div>
+        </div>
+        ${hunt.origin !== 'live' ? help('Импортированные и архивные события открываются только для чтения.') : ''}
+        ${disclosure(container,'hunt-builder','Конструктор и поля',builder)}
+        ${disclosure(container,'hunt-period','Точный период',period,!!(hunt.from||hunt.to))}
+        ${disclosure(container,'hunt-saved','Сохранённые запросы · '+list(hunt.saved).length,saved)}
+      </section>
+      <div data-hunt-result aria-live="polite">${renderHuntResult()}</div>
+    </div>`;
+  }
+
+  function editQuery(q) {
+    if (q.length>2048) return toast('В запросе может быть не более 2 048 символов.','error');
+    invalidateHunt();
+    hunt.q = q;
+    render();
+    const editor = container.querySelector('[data-sv-field="query"]');
+    editor?.focus?.({preventScroll:true});
+    editor?.setSelectionRange?.(q.length,q.length);
+  }
+
+  async function huntAction(action,value) {
+    if (action === 'hunt-run' || action === 'hunt-page') { await runHunt(num(value)); return; }
+    if (action === 'hunt-hint') {
+      const hint = queryHints()[num(value)];
+      if (hint) editQuery(hint.q);
+      return;
+    }
+    if (action === 'hunt-open') { openHunt(''); return; }
+    if (action === 'hunt-event') {
+      const item = hunt.result?.events?.[num(value)];
+      if (item) {
+        const fallback = ['archive','import'].includes(hunt.origin) ? hunt.origin : hunt.origin === 'all' ? 'unknown' : 'live';
+        modals.event = {...item,origin:item.origin || fallback};
+        render();
+      }
+      return;
+    }
+    if (action === 'hunt-clear' || action === 'hunt-example') {
+      const samples = new Map([
+        ['files','category = fim AND file ^= "/etc/" LAST 7d'],
+        ['first','FIRST process LAST 24h'],
+        ['across','event.type = ssh_failed ACROSS 2 HOSTS LAST 7d'],
+      ]);
+      const keepImport = action === 'hunt-example' && hunt.origin === 'import';
+      Object.assign(hunt,{from:'',to:'',...(!keepImport ? {origin:'live',import_id:null} : {})});
+      editQuery(action === 'hunt-example' ? samples.get(value) || 'event.type = ssh_login AND user = root AND source.country != RU LAST 7d' : '');
+      return;
+    }
+    if (action === 'hunt-period' || action === 'hunt-reset-time') {
+      hunt.from = ''; hunt.to = '';
+      editQuery((hunt.q.replace(/\bLAST\s+\d+[mhd]\s*$/i,'').trim() + (value ? ' LAST '+value : '')).trim());
+      return;
+    }
+    if (action === 'hunt-clear-import') {
+      hunt.import_id = null; invalidateHunt(); render(); return;
+    }
+    if (action === 'hunt-join') { hunt.condition.join = value; render(); return; }
+    if (action === 'hunt-add') {
+      const {field,op,join,value:input} = hunt.condition;
+      const val = input.trim();
+      if (!val || NUMERIC_KEYS.includes(field) && !/^-?\d+$/.test(val)) return toast('Проверьте значение условия.','error');
+      const condition = [HUNT_FIELDS[field] || field,op,NUMERIC_KEYS.includes(field)?val:JSON.stringify(val)].join(' ');
+      const last = hunt.q.match(/(?:^|\s)(?:(?:FIRST\s+process|ACROSS\s+\d+\s+HOSTS)(?:\s+LAST\s+\d+[mhd])?|LAST\s+\d+[mhd])\s*$/i)?.[0] || '';
+      const q = hunt.q.slice(0,hunt.q.length-last.length).trim();
+      hunt.condition.value = '';
+      editQuery([q,q && join,condition,last.trim()].filter(Boolean).join(' '));
+      return;
+    }
+    if (action === 'hunt-save') {
+      const name = hunt.name.trim();
+      if (!name) return toast('Укажите название запроса.','error');
+      const payload = {name,q:hunt.q.trim(),origin:hunt.origin};
+      await withBusy('hunt-save',async()=>{
+        await apiPost(ctx,'/hunt/saved',payload);
+        hunt.name = '';
+        await loadSavedSearches();
+        toast('Запрос сохранён','success');
+      });
+      return;
+    }
+    if (action === 'hunt-saved-reload') { await loadSavedSearches(); return; }
+    if (action === 'hunt-saved-open' || action === 'hunt-saved-delete') {
+      const item = list(hunt.saved)[num(value)];
+      if (!item) return;
+      if (action === 'hunt-saved-open') {
+        Object.assign(hunt,{from:'',to:'',origin:item.origin,import_id:null});
+        editQuery(item.q || '');
+      } else if (await ctx.confirm?.({title:'Удалить запрос?',message:item.name,confirmLabel:'Удалить',danger:true})) {
+        await withBusy('hunt-delete',async()=>{
+          await apiFetch(ctx,'/hunt/saved/'+num(item.id),{method:'DELETE'});
+          await loadSavedSearches();
+        });
+      }
+      return;
+    }
+    if (action === 'hunt-rule' && isAdmin() && hunt.result?.rule) {
+      switchStudio('rules',{rule:{...hunt.result.rule,enabled:false,notify_tg:false},replay:{
+        import_id:hunt.origin==='import' ? hunt.import_id : null,
+        origin:hunt.origin==='all'?'live':hunt.origin,from:hunt.result.from,to:hunt.result.to,
+      }});
+    }
+  }
+
+  // ---------- Объекты и контекст ----------
+  async function loadEntities() {
+    const request = ++entity.request;
+    const {kind,days,selected,q,offset} = entity;
+    const params = new URLSearchParams({kind,days:String(days)});
+    if (selected) params.set('value',selected);
+    else {
+      params.set('q',q.trim());
+      params.set('offset',String(offset));
+      params.set('limit',String(PAGE_SIZE));
+    }
+    const data = await apiFetch(ctx,(selected ? '/entities/detail?' : '/entities?')+params);
+    if (disposed || request !== entity.request) return;
+    if (selected) entity.detail = data;
+    else entity.data = data;
+  }
+
+  function openEntity(kind,value,caseId=null) {
+    if (!value || !Object.hasOwn(ENTITY_LABELS,kind)) return;
+    closeAllModals();
+    if (section !== 'entities') {
+      switchStudio('entities',{entity:{kind,selected:String(value),caseId}});
+      return;
+    }
+    entity.history.push({kind:entity.kind,selected:entity.selected,offset:entity.offset,q:entity.q,days:entity.days,caseId:entity.caseId});
+    if (entity.history.length>20) entity.history.shift();
+    Object.assign(entity,{kind,selected:String(value),offset:0,detail:null,caseId:caseId || entity.caseId});
+    void loadSection();
+  }
+
+  function objectTitle(kind,value) {
+    return kind === 'host' ? nodeName(value) : String(value || '—');
+  }
+
+  function svCaseRows(alerts,unlink=false) {
+    return `<div class="sv-list">${list(alerts).map(a=>`<div class="sv-line">
+      <div class="sv-grow"><div class="sv-wrap">${sevBadge(a.severity)} ${help(ALERT_STATUS_LABEL[a.status] || a.status || '')}</div>
+        <button type="button" class="sv-link" data-open-case="${num(a.id)}">#${num(a.id)} · ${esc(a.title)}</button>
+        ${help([a.server_name,a.last_seen_at && fmtTime(a.last_seen_at)].filter(Boolean).join(' · '))}</div>
+      ${unlink ? svBtn('case-unlink-related','Отвязать',a.id,BTN,isBusy('case-related')) : ''}
+    </div>`).join('')}</div>`;
+  }
+
+  function renderEntities() {
+    const {kind,q,days,selected,detail,data} = entity;
+    const span = svTabs('entity-days','Период для объектов',[[1,'Сутки'],[7,'7 дней'],[30,'30 дней']],days);
+    const back = entity.caseId ? `<button type="button" data-open-case="${num(entity.caseId)}" class="${BTN}">← К делу #${num(entity.caseId)}</button>` : '';
+    if (selected) {
+      const row = detail;
+      const stats = row ? [
+        ['Событий',fmtNum(row.hits)],['Серверов',fmtNum(row.nodes)],['Сигналов',fmtNum(row.signals)],
+        ['Первое событие',utcStamp(row.first_seen),true],['Последнее событие',utcStamp(row.last_seen),true],
+      ] : [];
+      return `<div class="sv-stack">
+        <div class="sv-between">
+          <div class="sv-actions">${svBtn('entity-back',entity.history.at(-1)?.selected?'← Назад':'← К списку')}${back}</div>
+          ${span}
+        </div>
+        <div class="sv-panel sv-stack">
+          <div class="sv-between">
+            <div class="sv-grow">
+              ${help(ENTITY_LABELS[kind])}
+              <h3 class="sv-title sv-mono">${esc(objectTitle(kind,selected))}</h3>
+            </div>
+            ${row ? `<div class="sv-wrap">${help('Риск')}${svSignal(row)}</div>${svBtn('entity-hunt','Найти события','',BTN_PRIMARY)}` : ''}
+          </div>
+          ${row ? `<hr class="sv-divider"><div class="sv-pair">
+            ${svFacts(stats)}
+            <div class="sv-stack sv-tight">
+              <strong>Что повлияло на оценку</strong>
+              ${list(row.reasons).length ? list(row.reasons).map(msg=>help(msg)).join('') : help('Причины не указаны.')}
+            </div>
+          </div>` : help(loading ? 'Загрузка объекта…' : 'Данных пока нет.')}
+        </div>
+        ${row ? `
+          ${row.truncated ? '<div class="sv-warning">Показана часть истории. Для уточнения выберите меньший период.</div>' : ''}
+          <div class="sv-aside">
+            <section class="sv-panel sv-stack">
+              <h3 class="sv-title">Последние события</h3>
+              ${list(row.events).length ? studioEventRows(row.events,'entity-event') : empty('За этот период событий нет.')}
+            </section>
+            <div class="sv-stack">
+              <section class="sv-panel sv-stack">
+                <h3 class="sv-title">Связанные объекты</h3>
+                <div class="sv-list">${list(row.related).map(item=>`<div class="sv-line">
+                  <div class="sv-grow">${help(ENTITY_LABELS[item.kind] || item.kind)}
+                    ${entityButton(item.kind,item.value,objectTitle(item.kind,item.value))}</div>
+                  <span class="sv-data">${fmtNum(item.hits)}</span></div>`).join('') || empty('Связи не найдены.')}</div>
+              </section>
+              <section class="sv-panel sv-stack">
+                <h3 class="sv-title">Инциденты</h3>
+                ${list(row.alerts).length ? svCaseRows(row.alerts) : empty('Связанных инцидентов нет.')}
+              </section>
+            </div>
+          </div>` : ''}
+      </div>`;
+    }
+    return `<div class="sv-stack">
+      <div class="sv-between">
+        ${svTabs('entity-kind','Тип объекта',rowsOf(ENTITY_LABELS),kind)}${span}
+      </div>
+      <section class="sv-panel sv-stack">
+        <div class="sv-wrap">
+          <input class="${INPUT_CLS} sv-grow" data-sv-field="entity-q" value="${esc(q)}" maxlength="128" type="search" aria-label="Поиск объектов" placeholder="${esc(ENTITY_LABELS[kind])} · поиск по значению" />
+          ${svBtn('entity-search','Найти','',BTN_PRIMARY,loading)}
+          ${back}
+        </div>
+        <div class="sv-between"><h3 class="sv-title">Объекты · ${fmtNum(data?.total)}</h3>
+          ${help('Нажмите на объект для просмотра истории и оценки риска.')}</div>
+        <div class="sv-list">${list(data?.items).map((item,i)=>`<button type="button" class="sv-priority btn-press" data-sv="entity-row" data-value="${i}">
+          ${svSignal(item)}
+          <span>
+            <span class="sv-mono">${esc(objectTitle(kind,item.value))}</span>
+            <span class="sv-caption">${fmtNum(item.hits)} событий · серверов ${fmtNum(item.nodes)} · сигналов ${fmtNum(item.signals)}</span>
+          </span>
+          <span class="sv-note sv-data">${esc(fmtTimeShort(item.last_seen))} →</span>
+        </button>`).join('') || empty(loading ? 'Загрузка…' : 'Объекты за этот период не найдены.')}</div>
+        ${num(data?.total)>PAGE_SIZE || entity.offset ? svPager('entity-page',entity.offset,num(data?.total)) : ''}
+      </section>
+    </div>`;
+  }
+
+  async function entityAction(action,value,d) {
+    if (action === 'entity-open') { openEntity(d.kind,value,num(d.case) || null); return; }
+    if (action === 'entity-row') {
+      const row = entity.data?.items?.[num(value)];
+      if (row) openEntity(entity.kind,row.value);
+      return;
+    }
+    if (action === 'entity-hunt') {
+      const field = ENTITY_FIELDS[entity.kind];
+      const value = field==='host' ? String(num(entity.selected)) : JSON.stringify(entity.selected);
+      // Карточка IP учитывает оба направления. Идентификаторы контейнеров
+      // ограничены событиями Docker, как при подсчёте статистики объекта.
+      const q = entity.kind==='ip' ? `(source.ip = ${value} OR destination.ip = ${value})`
+        : field+' = '+value+(entity.kind==='container'?' AND category = docker':'');
+      openHunt(q, {from:new Date(Date.now()-entity.days*86400000).toISOString(),to:new Date().toISOString()},entity.caseId);
+      return;
+    }
+    if (action === 'entity-event') {
+      const row = entity.detail?.events?.[num(value)];
+      if (row) { modals.event = row; render(); }
+      return;
+    }
+    if (action === 'entity-back') {
+      const previous = entity.history.pop();
+      Object.assign(entity,previous || {selected:'',offset:0,q:''});
+    } else {
+      entity.offset = action==='entity-page' ? num(value) : 0;
+      if (action==='entity-kind') Object.assign(entity,{q:'',kind:value,selected:'',history:[]});
+      if (action==='entity-days') entity.days = num(value);
+    }
+    entity.detail = null;
+    entity.data = null;
+    await loadSection();
+  }
+
+  // ---------- Правила и проверка на истории ----------
+  function startRuleEditor(source={},current=null,frame={}) {
+    const defaultStep = {event_type:''};
+    const steps = list(source.steps).length ? source.steps : [defaultStep];
+    const conditions = steps.map(step=>Object.entries(step).map(([fieldOp,raw])=>{
+      const [field,op=''] = fieldOp.split('|');
+      return {field,op:Object.keys(RULE_OPS).find(key=>RULE_OPS[key]===op) || '=',
+        value:Array.isArray(raw)?raw.join('\n'):String(raw ?? '')};
+    }));
+    detection.editor = {
+      id:current?.id, version:current?.version, revision:0, test:null, dirty:false,
+      form:{
+        name:source.name || '', severity:source.severity || 'medium',
+        enabled:Boolean(current && source.enabled),notify_tg:Boolean(current && source.notify_tg),
+        server_id:source.server_id ?? '', threshold:source.threshold ?? 1,window_sec:source.window_sec ?? 300,
+        distinct:source.distinct || '', mitre_tactic:source.mitre_tactic || '',mitre_technique:source.mitre_technique || '',
+        group_by:list(source.group_by).length ? [...source.group_by] : ['server_id'],
+      },
+      conditions,
+      replay:{
+        origin:frame.origin || 'live',
+        ...(frame.import_id ? {import_id:num(frame.import_id)} : {}),
+        from:frame.from || new Date(Date.now()-86400000).toISOString(),
+        to:frame.to || new Date().toISOString(),
+      },
+    };
+    detection.error = '';
+    detection.versions = null;
+  }
+
+  function buildRule(editor) {
+    const {form,conditions} = editor;
+    const steps = conditions.map((step,i)=>{
+      const fields = {};
+      for (const {field,op,value} of step) {
+        const key = field==='match_text' || op==='=' ? field : field+'|'+RULE_OPS[op];
+        if (!ALL_KEYS.includes(field) || !Object.hasOwn(RULE_OPS,op)) throw new Error('Проверьте поле и условие шага '+(i+1)+'.');
+        if (Object.hasOwn(fields,key)) throw new Error('В шаге '+(i+1)+' условие «'+FIELD_LABELS[field]+'» повторяется. Укажите значения на отдельных строках.');
+        const entries = value.split(/\r?\n/).filter(v=>v.trim().length);
+        if (!entries.length || entries.length>16) throw new Error('В шаге '+(i+1)+' задайте от 1 до 16 значений для «'+FIELD_LABELS[field]+'».');
+        if (NUMERIC_KEYS.includes(field) && !entries.every(v=>/^-?\d+$/.test(v.trim()))) throw new Error('Значение поля «'+FIELD_LABELS[field]+'» должно быть целым числом.');
+        const normalized = NUMERIC_KEYS.includes(field) ? entries.map(Number) : entries;
+        fields[key] = normalized.length===1 ? normalized[0] : normalized;
+      }
+      return fields;
+    });
+    const name = form.name.trim();
+    if (!name) throw new Error('Введите название правила.');
+    if (new Set(form.group_by).size!==form.group_by.length || form.group_by.includes(form.distinct)) {
+      throw new Error('Поля группировки и поле подсчёта разных значений должны отличаться.');
+    }
+    const threshold = Number(form.threshold), window_sec = Number(form.window_sec);
+    if (!Number.isInteger(threshold) || threshold<1 || threshold>1000) throw new Error('Укажите порог от 1 до 1000.');
+    if (!Number.isInteger(window_sec) || window_sec<10 || window_sec>86400) throw new Error('Укажите окно от 10 до 86 400 секунд.');
+    return {
+      ...form, name, threshold, window_sec, steps, group_by:[...form.group_by],
+      server_id:form.server_id===''?null:Number(form.server_id), distinct:form.distinct || null,
+      mitre_tactic:form.mitre_tactic.trim() || null, mitre_technique:form.mitre_technique.trim() || null,
+    };
+  }
+
+  function invalidateReplay(editor,dirty=true) {
+    editor.revision++;
+    if (dirty) editor.dirty = true;
+    editor.test = null;
+    detection.error = '';
+    const target = container.querySelector('[data-replay-result]');
+    if (target) target.innerHTML = '';
+  }
+
+  function updateRuleField(el,changed) {
+    const key = el.dataset.svField.slice(5);
+    const value = el.type==='checkbox' ? el.checked : el.value;
+    if (key === 'sigma') { detection.sigma = value; return; }
+    if (key === 'query') {
+      detection.query = value;
+      const listElement = container.querySelector('[data-rule-list]');
+      if (listElement) listElement.innerHTML = renderRuleList();
+      return;
+    }
+    if (key.startsWith('behavior-')) {
+      detection.behavior[key.slice(9)] = value;
+      return;
+    }
+    const editor = detection.editor;
+    if (!editor) return;
+    if (key.startsWith('replay-')) {
+      editor.replay[key.slice(7)] = key==='replay-origin'?value:utcInput(value);
+      if (key==='replay-origin' && value!=='import' && editor.replay.import_id) {
+        delete editor.replay.import_id;
+        const button = container.querySelector('[data-sv="rule-all-imports"]');
+        button?.remove?.();
+      }
+      invalidateReplay(editor,false);
+      return;
+    }
+    invalidateReplay(editor);
+    const [type,i,j,part] = key.split('-');
+    if (type==='step') {
+      const row = editor.conditions[i][j];
+      row[part] = value;
+      if (part==='field' && (value==='match_text' || (NUMERIC_KEYS.includes(value) && !['=','!='].includes(row.op)))) row.op = '=';
+      if (part==='field' && changed) render();
+    } else if (type==='group') {
+      editor.form.group_by[i] = value;
+      if (changed) render();
+    } else if (Object.hasOwn(editor.form,key)) {
+      editor.form[key] = value;
+    }
+  }
+
+  function renderRuleSteps(editor) {
+    const steps = editor.conditions;
+    return `<section class="sv-panel sv-stack">
+      <div>
+        <h3 class="sv-title">Последовательность событий</h3>
+        ${help('Все условия шага должны совпасть. В одном поле можно перечислить до 16 значений на отдельных строках.')}
+      </div>
+      ${steps.map((step,i)=>`<div class="sv-stack sv-tight">
+        <div class="sv-between"><strong>${i ? 'Затем · шаг '+(i+1) : 'Первый шаг'}</strong>
+          ${steps.length>1 ? svBtn('rule-step-delete','Удалить шаг',i,'sv-link') : ''}</div>
+        ${step.map(({field,op,value},j)=>{
+          const prefix = 'rule-step-'+i+'-'+j+'-';
+          const ops = field==='match_text' ? [['=','содержит']] : rowsOf(QUERY_OPS).filter(([id])=>!NUMERIC_KEYS.includes(field) || ['=','!='].includes(id));
+          return `<div class="sv-lookup">
+            ${svField(prefix+'field','Поле',field,rowsOf(FIELD_LABELS))}
+            ${svField(prefix+'op','Условие',op,ops)}
+            ${svText(prefix+'value','Значения',value,'rows="'+Math.min(4,value.split('\n').length)+'" maxlength="5000" placeholder="'+esc(field==='event_type'?'ssh_login':field==='severity'?'high':field==='origin'?'live':'Значение')+'"')}
+            ${step.length>1 ? svBtn('rule-cond-delete','Удалить',i+'/'+j,BTN) : ''}
+          </div>`;
+        }).join('')}
+        <div class="sv-wrap">${step.length<12?svBtn('rule-cond-add','+ Условие',i,'sv-link'):''}</div>
+      </div>`).join('')}
+      ${steps.length<5 ? `<div>${svBtn('rule-step-add','+ Следующий шаг')}</div>` : ''}
+    </section>`;
+  }
+
+  function renderReplayResult(test) {
+    if (!test) return '';
+    const matches = list(test.matches);
+    const warnings = list(test.warnings);
+    return `<div class="sv-stack sv-tight" aria-live="polite">
+      <div class="sv-wrap"><strong>Совпадений · ${fmtNum(matches.length)}</strong> ${help('Проверено записей · '+fmtNum(test.scanned))}</div>
+      ${test.truncated ? `<div class="sv-warning">Частичный результат. ${esc(warnings.join('. ') || 'Сократите период поиска.')}</div>` : ''}
+      <div class="sv-list sv-scroll">${matches.map(row=>`<div class="sv-line">
+        <div class="sv-grow">
+          <div class="sv-wrap">${sevBadge(row.severity)}<strong>${esc(row.title)}</strong></div>
+          <div class="sv-caption">${esc(row.reason || row.description)}</div>
+          ${svFacts([['Период',[row.first_ts,row.last_ts].filter(Boolean).map(t=>utcStamp(t)).join(' — '),true],
+            ['Группа',svGroup(row.group)],['События',list(row.event_ids).map(id=>'#'+num(id)).join(', '),true]])}
+        </div>
+      </div>`).join('') || empty('Совпадений за этот период нет.')}</div>
+    </div>`;
+  }
+
+  function renderRuleEditor(editor) {
+    const {form,replay} = editor;
+    const nodesForRule = [['','Все серверы'],...nodes.map(n=>[n.server_id,n.name || '#'+n.server_id])];
+    if (form.server_id!=='' && !nodesForRule.some(([id])=>String(id)===String(form.server_id))) {
+      nodesForRule.push([form.server_id,'#'+form.server_id]);
+    }
+    const groupKeys = GROUP_KEYS.map(key=>[key,FIELD_LABELS[key]]);
+    const busy = isBusy('rule-save') || isBusy('rule-replay');
+    const groups = form.group_by;
+    return `<fieldset class="sv-stack" ${isBusy('rule-save')?'disabled':''}>
+      <div class="sv-between">
+        <div><h3 class="sv-title">${editor.id ? 'Изменение правила #'+num(editor.id)+' · версия '+num(editor.version) : 'Новое правило'}</h3>
+          ${editor.restored ? help('Загружена версия '+editor.restored+'. Сохранение создаст новую версию.') : ''}</div>
+        ${svBtn('rule-close','← К списку','',BTN,busy)}
+      </div>
+      <section class="sv-panel sv-stack">
+        <div class="sv-columns">
+          ${svField('rule-name','Название',form.name,null,'maxlength="120" placeholder="Например, вход после серии отказов"')}
+          ${svField('rule-severity','Критичность',form.severity,rowsOf(SEV_LABEL))}
+          ${svField('rule-server_id','Область действия',form.server_id,nodesForRule)}
+        </div>
+        <div class="sv-columns">
+          ${svField('rule-threshold','Порог первого шага',form.threshold,null,'type="number" min="1" max="1000"')}
+          ${svField('rule-window_sec','Окно в секундах',form.window_sec,null,'type="number" min="10" max="86400"')}
+          ${svField('rule-distinct','Считать разные значения',form.distinct,[['','Считать все события'],...groupKeys])}
+        </div>
+        <div>
+          <div class="sv-wrap">
+            ${groups.map((key,i)=>svField('rule-group-'+i,'Группа '+(i+1),key,groupKeys)).join('')}
+            <div class="sv-actions" style="align-self:end">
+              ${groups.length<4 ? svBtn('rule-group-add','+ Поле') : ''}
+              ${groups.length>1 ? svBtn('rule-group-remove','Убрать последнее') : ''}
+            </div>
+          </div>
+          ${help('Порог и все шаги считаются внутри одной группы. Сгруппируйте только по IP, чтобы искать один адрес на разных серверах.')}
+        </div>
+        ${disclosure(container,'rule-mitre','MITRE ATT&CK',`<div class="sv-pair">
+          ${svField('rule-mitre_tactic','Тактика',form.mitre_tactic,null,'maxlength="64"')}
+          ${svField('rule-mitre_technique','Техника',form.mitre_technique,null,'maxlength="32" placeholder="T1078"')}
+        </div>`)}
+      </section>
+      ${renderRuleSteps(editor)}
+      <section class="sv-panel sv-stack">
+        <div><h3 class="sv-title">Проверить на истории</h3>
+          ${help('До 5 000 записей за один запуск. Проверка не создаёт инцидентов и не отправляет уведомлений.')}</div>
+        <div class="sv-columns">
+          ${svField('rule-replay-origin','Источник',replay.origin,rowsOf(HUNT_ORIGINS).filter(([v])=>v!=='all'))}
+          ${svField('rule-replay-from','Начало, UTC',replay.from ? utcStamp(replay.from,'field') : '',null,'type="datetime-local"')}
+          ${svField('rule-replay-to','Конец, UTC',replay.to ? utcStamp(replay.to,'field') : '',null,'type="datetime-local"')}
+        </div>
+        <div class="sv-wrap">
+          ${replay.import_id ? svBtn('rule-all-imports','Загрузка #'+replay.import_id+' ×','','sv-quick',busy) : ''}
+          ${svBtn('rule-replay',isBusy('rule-replay')?'Проверка…':'Запустить проверку','',BTN,busy)}
+          ${svBtn('rule-day','За сутки','1','sv-link',busy)}${svBtn('rule-day','За неделю','7','sv-link',busy)}</div>
+        <div data-replay-result>${renderReplayResult(editor.test)}</div>
+      </section>
+      <section class="sv-panel sv-stack sv-tight">
+        <div class="sv-wrap">${svCheck('rule-enabled','Включить обнаружение',form.enabled)}${svCheck('rule-notify_tg','Уведомлять в Telegram',form.notify_tg)}</div>
+        ${help('При включении используется рабочий поток событий. Уведомления учитывают общий порог критичности.')}
+        ${errorNotice(detection.error)}
+        <div class="sv-actions">
+          ${svBtn('rule-save',editor.id ? 'Сохранить новую версию' : 'Сохранить правило','',BTN_PRIMARY,busy)}
+          ${svBtn('rule-export','Скачать правило JSON','',BTN,busy)}
+          ${svBtn('rule-close','Отмена','',BTN,busy)}
+        </div>
+      </section>
+    </fieldset>`;
+  }
+
+  function ruleSummary(rule) {
+    const group = list(rule.group_by).map(field=>FIELD_LABELS[field] || field).join(' + ');
+    return [
+      'Шагов '+(list(rule.steps).length || 1),'порог '+num(rule.threshold,1)+' за '+num(rule.window_sec,300)+' с',
+      group && 'группа '+group,rule.distinct && 'различать по полю «'+(FIELD_LABELS[rule.distinct]||rule.distinct)+'»',
+    ].filter(Boolean).join(' · ');
+  }
+
+  function renderRuleList() {
+    const templates = detection.view==='templates';
+    const items = list(templates ? detection.data?.templates : detection.data?.rules);
+    return `<div class="sv-list">${items.map((rule,index)=>{
+      if (detection.query && ![rule.name,rule.mitre_technique,JSON.stringify(rule.steps)].join(' ').toLowerCase().includes(detection.query.trim().toLowerCase())) return '';
+      return `<div class="sv-line">
+        <div class="sv-grow">
+          <div class="sv-wrap">${sevBadge(rule.severity)} <strong>${esc(rule.name)}</strong>
+            ${templates ? '' : `<span class="text-xs ${rule.enabled?'text-ok':'text-muted'}">${rule.enabled?'Включено':'Выключено'} · v${num(rule.version,1)}</span>`}
+          </div>
+          ${help(ruleSummary(rule))}
+          ${templates ? '' : help('Срабатываний · '+fmtNum(rule.hit_count)+(rule.last_hit_at?' · последнее '+fmtTime(rule.last_hit_at):''))}
+        </div>
+        <div class="sv-actions">
+          ${templates ? svBtn('rule-template','Использовать',index) : `
+            ${svBtn('rule-edit','Открыть',rule.id)}
+            ${svBtn('rule-versions','Версии',rule.id)}
+            ${svBtn('rule-toggle',rule.enabled?'Выключить':'Включить',rule.id,BTN,isBusy('rule-change'))}
+            ${svBtn('rule-delete','Удалить',rule.id,BTN_BAD,isBusy('rule-change'))}`}
+        </div>
+      </div>`;
+    }).join('') || empty(items.length?'Ничего не найдено.':'Своих правил пока нет. Создайте правило или выберите шаблон.')}</div>`;
+  }
+
+  function renderDetection() {
+    if (!detection.data && !detection.editor) return loading ? help('Загрузка правил…') : '';
+    if (detection.editor) return renderRuleEditor(detection.editor);
+    const {versions,view,behavior} = detection;
+    if (versions) return `<section class="sv-panel sv-stack">
+      <div class="sv-between">
+        <h3 class="sv-title">История · ${esc(versions.rule.name)}</h3>
+        ${svBtn('rule-versions-close','К списку')}
+      </div>
+      ${help('Для возврата загрузите условия прежней версии в редактор и сохраните их после проверки.')}
+      <div class="sv-list">${versions.items.map((row,index)=>`<div class="sv-line">
+        <div class="sv-grow"><strong>Версия ${num(row.version)}</strong> ${esc(row.actor)} · ${esc(fmtTime(row.created_at))}
+          ${help(ruleSummary(row.rule || {}))}
+          ${disclosure(container,'rule-version-'+num(row.version),'Состав',`<pre class="sv-snippet">${esc(JSON.stringify(row.rule,null,2))}</pre>`)}
+        </div>
+        ${svBtn('rule-restore','Загрузить в редактор',index)}
+      </div>`).join('') || empty('Версий пока нет.')}</div>
+    </section>`;
+    const tabs = svTabs('rule-view','Разделы правил',[['rules','Мои правила'],['templates','Шаблоны'],['sigma','Sigma'],['behavior','Поведение']],view);
+    let content;
+    if (view === 'behavior') {
+      content = `<div class="sv-stack">
+        <div><h3 class="sv-title">Изменения привычного поведения</h3>
+          ${help('Сравнение с предыдущими наблюдениями помогает выделить отклонения. Сигналы и их причины появятся в обзоре.')}</div>
+        <div class="sv-columns">
+          ${svField('rule-behavior-days','Глубина истории',behavior?.days || 7,[[7,'7 дней'],[14,'14 дней'],[30,'30 дней']])}
+          ${svField('rule-behavior-threshold','Порог риска',behavior?.threshold ?? 60,null,'type="number" min="10" max="100"')}
+          ${svCheck('rule-behavior-enabled','Отмечать отклонения',behavior?.enabled)}
+        </div>
+        <div class="sv-actions">${svBtn('rule-behavior-save','Сохранить','',BTN_PRIMARY,isBusy('behavior'))}
+          <button type="button" class="sv-link" data-nav="entities">Посмотреть объекты →</button></div>
+      </div>`;
+    } else if (view === 'sigma') {
+      content = `<div class="sv-stack">
+        <div><h3 class="sv-title">Импорт правила Sigma</h3>
+          ${help('Поддерживается ограниченный набор YAML и JSON для Linux. Одна именованная выборка без масок. После преобразования проверьте условия и историю.')}</div>
+        ${svText('rule-sigma','Текст правила',detection.sigma,'rows="12" maxlength="32768"')}
+        <div class="sv-wrap">${svBtn('rule-sigma-open','Открыть в редакторе','',BTN_PRIMARY,isBusy('rule-sigma'))}
+          ${svBtn('rule-sigma-example','Пример YAML','','sv-link')}</div>
+      </div>`;
+    } else {
+      content = `<div class="sv-stack">
+        <label class="sv-label"><span>Поиск по названию, технике или условию</span>
+          <input type="search" data-sv-field="rule-query" class="${INPUT_CLS}" value="${esc(detection.query)}" placeholder="Например, ssh_login" /></label>
+        <div data-rule-list>${renderRuleList()}</div>
+      </div>`;
+    }
+    return `<div class="sv-stack">${tabs}<section class="sv-panel sv-stack">${errorNotice(detection.error)}${content}</section></div>`;
+  }
+
+  async function studioWrite(key,area,task) {
+    if (isBusy(key)) return;
+    area.error = '';
+    setBusy(key,true);
+    render();
+    try { await task(); }
+    catch (error) {
+      if (!disposed) area.error = errText(error,'Операция не выполнена');
+    } finally {
+      setBusy(key,false);
+      if (!disposed) render();
+    }
+  }
+
+  async function ruleAction(action,value) {
+    const editor = detection.editor;
+    const rule = list(detection.data?.rules).find(item=>num(item.id)===num(value));
+    detection.error = '';
+    if (action==='rule-new') startRuleEditor();
+    else if (action==='rule-close') {
+      if (editor?.dirty && !await ctx.confirm?.({title:'Закрыть редактор?',message:'Несохранённые изменения пропадут.',confirmLabel:'Закрыть',danger:true})) return;
+      detection.editor = null;
+    } else if (action==='rule-view') {
+      detection.view = value; detection.query = ''; detection.versions = null;
+    } else if (action==='rule-template') {
+      const item = detection.data.templates[num(value)];
+      if (item) startRuleEditor(item);
+    } else if (action==='rule-edit' && rule) {
+      startRuleEditor(rule,rule);
+    } else if (action==='rule-versions' && rule) {
+      await studioWrite('rule-versions',detection,async()=>{
+        const data = await apiFetch(ctx,`/detection/${num(rule.id)}/versions`);
+        if (!detection.editor && detection.view==='rules') detection.versions = {rule,items:list(data?.versions)};
+      });
+    } else if (action==='rule-versions-close') {
+      detection.versions = null;
+    } else if (action==='rule-restore') {
+      const old = detection.versions?.items?.[num(value)];
+      if (old) {
+        startRuleEditor(old.rule,detection.versions.rule);
+        detection.editor.restored = old.version;
+        detection.editor.dirty = true;
+      }
+    } else if (action==='rule-delete' && rule) {
+      if (!await ctx.confirm?.({title:'Удалить правило?',message:rule.name,confirmLabel:'Удалить',danger:true})) return;
+      await studioWrite('rule-change',detection,async()=>{
+        await apiFetch(ctx,`/rules/${num(rule.id)}`,{method:'DELETE'});
+        toast('Правило удалено','success');
+        await loadSection(true);
+      });
+    } else if (action==='rule-toggle' && rule) {
+      const toggle = rule.enabled ? 'Выключить' : 'Включить';
+      if (!await ctx.confirm?.({title:toggle+' обнаружение?',message:rule.name+' · версия '+num(rule.version),confirmLabel:toggle})) return;
+      await studioWrite('rule-change',detection,async()=>{
+        await apiPost(ctx,'/detection',{rule:{...rule,enabled:!rule.enabled},id:rule.id,version:rule.version});
+        toast(rule.enabled?'Правило выключено':'Правило включено','success');
+        await loadSection(true);
+      });
+    } else if (action==='rule-sigma-example') {
+      detection.sigma = 'title: Вход по SSH\nlogsource:\n  product: linux\n  service: sshd\ndetection:\n  selection:\n    event_type: ssh_login\n    User: demo\n  condition: selection\nlevel: medium';
+    } else if (action==='rule-sigma-open') {
+      if (!detection.sigma.trim()) throw new Error('Вставьте правило Sigma.');
+      await studioWrite('rule-sigma',detection,async()=>{
+        const data = await apiPost(ctx,'/detection/sigma',{text:detection.sigma});
+        if (!data.rule) throw new Error('Преобразование не вернуло правило.');
+        if (detection.view==='sigma' && !detection.editor) startRuleEditor(data.rule);
+      });
+    } else if (action==='rule-behavior-save') {
+      const {enabled,days,threshold} = detection.behavior;
+      if (!Number.isInteger(Number(threshold)) || Number(threshold)<10 || Number(threshold)>100) throw new Error('Порог риска должен быть от 10 до 100.');
+      await studioWrite('behavior',detection,async()=>{
+        const data = await apiFetch(ctx,'/behavior',{method:'PUT',body:JSON.stringify({enabled:!!enabled,days:num(days),threshold:num(threshold)})});
+        detection.behavior = {...data};
+        toast('Настройки поведения сохранены','success');
+      });
+    } else if (editor) {
+      const steps = editor.conditions;
+      const [i,j] = value.split('/').map(Number);
+      if (action==='rule-export') {
+        const rule = buildRule(editor);
+        downloadBlob('rule.json',JSON.stringify(rule,null,2)+'\n','application/json;charset=utf-8');
+      } else if (action==='rule-all-imports') {
+        delete editor.replay.import_id;
+        invalidateReplay(editor,false);
+      } else if (action==='rule-save') {
+        const payload = {rule:buildRule(editor)};
+        if (editor.id) { payload.id = num(editor.id); payload.version = num(editor.version); }
+        if (payload.rule.enabled && !await ctx.confirm?.({
+          title:'Применить правило к рабочим событиям?',
+          message:payload.rule.name + (payload.rule.notify_tg?' · с уведомлениями Telegram':' · без уведомлений Telegram'),
+          confirmLabel:'Применить',
+        })) return;
+        await studioWrite('rule-save',detection,async()=>{
+          const res = await apiPost(ctx,'/detection',payload);
+          if (!res?.rule) throw new Error('Сохранение не подтверждено.');
+          toast('Правило сохранено · версия '+num(res.rule.version,1),'success');
+          detection.editor = null; detection.view = 'rules'; detection.query = '';
+          await loadSection(true);
+        });
+      } else if (action==='rule-replay') {
+        checkPeriod(editor.replay.from,editor.replay.to);
+        const payload = {rule:buildRule(editor),...editor.replay,limit:5000};
+        const revision = editor.revision;
+        editor.test = null;
+        await studioWrite('rule-replay',detection,async()=>{
+          const data = await apiPost(ctx,'/detection/replay',payload);
+          if (editor===detection.editor && revision===editor.revision) editor.test = data;
+        });
+      } else {
+        if (action==='rule-step-add' && steps.length<5) steps.push([{field:'event_type',op:'=',value:''}]);
+        else if (action==='rule-step-delete' && steps.length>1) steps.splice(i,1);
+        else if (action==='rule-cond-add' && steps[i]?.length<12) {
+          const field = ALL_KEYS.find(key=>!steps[i].some(row=>row.field===key)) || 'event_type';
+          steps[i].push({field,op:'=',value:''});
+        } else if (action==='rule-cond-delete' && steps[i]?.length>1) steps[i].splice(j,1);
+        else if (action==='rule-group-add' && editor.form.group_by.length<4) {
+          editor.form.group_by.push(GROUP_KEYS.find(key=>!editor.form.group_by.includes(key) && editor.form.distinct!==key));
+        } else if (action==='rule-group-remove' && editor.form.group_by.length>1) editor.form.group_by.pop();
+        else if (action==='rule-day') {
+          editor.replay.from = new Date(Date.now()-num(value)*86400000).toISOString();
+          editor.replay.to = new Date().toISOString();
+        }
+        invalidateReplay(editor,action!=='rule-day');
+      }
+    }
+    render();
+  }
+
+  // ---------- Источники и хранение ----------
+  const ARCHIVE_BATCH = 500;
+  async function loadArchives(page=sources.archivePage,refresh=true) {
+    const request = ++sources.archiveRequest;
+    const offset = Math.floor(page/ARCHIVE_BATCH)*ARCHIVE_BATCH;
+    if (refresh || !sources.archives || sources.archiveOffset!==offset) {
+      const data = await apiFetch(ctx,'/sources/archives?offset='+offset);
+      if (disposed || request!==sources.archiveRequest) return;
+      const rows = list(data?.items);
+      const total = num(data?.total,rows.length);
+      if (page && page>=total) return loadArchives(Math.max(0,Math.floor((total-1)/PAGE_SIZE)*PAGE_SIZE));
+      Object.assign(sources,{archives:rows,archiveOffset:offset,archiveTotal:total});
+    }
+    sources.archivePage = page;
+  }
+
+  function renderSourceDiagnostics(data) {
+    const nodes = list(data.nodes);
+    const delivery = data.notifications || {};
+    const panel = data.panel;
+    const run = data.detection;
+    const states = {
+      running:'Работает',ok:'Доступен',active:'Подключён',healthy:'В норме',ready:'Готов',
+      not_installed:'Нет коллектора',stopped:'Остановлен',error:'Ошибка',unknown:'Нет данных',
+      disabled:'Выключен',off:'Выключен',degraded:'Неполные данные',missing:'Не найден',stale:'Данные устарели',
+      unavailable:'Недоступен',idle:'Нет новых событий',lagging:'Отстаёт',denied:'Нет доступа',empty:'Нет записей',
+      limited:'Действуют ограничения',sampled:'Выборочный сбор',
+    };
+    const storage = data.storage || {};
+    const gapCount = nodes.reduce((n,node)=>n+num(node.gap_count),num(panel?.gap_count));
+    const number = value => value == null ? '—' : fmtNum(value);
+    const stateLabel = state => Object.hasOwn(states,state) ? states[state] : state || 'Нет данных';
+    const nodeList = nodes.map(node=>{
+      const errors = num(node.write_errors) + num(node.parse_errors);
+      const paused = num(node.degraded_until)>Date.now();
+      const issues = num(node.gap_count) || num(node.dropped) || errors || num(node.throttled);
+      const lag = node.lag_seconds==null ? 'Нет замера' : number(node.lag_seconds)+' с';
+      const diagnostics = svFacts([
+        ['Последнее событие',node.last_data_at ? utcStamp(node.last_data_at) : '',true],
+        ['Последняя синхронизация',node.last_sync_at ? utcStamp(node.last_sync_at) : 'Нет данных',true],
+        ['Диапазон в буфере',number(node.oldest_id)+' — '+number(node.latest_id),true],
+        ['Принято до записи',number(node.last_cursor),true],
+        ['Буфер',fmtBytes(node.buffer_bytes),true],
+        ['Разрывы',number(node.gap_count),true],['Отброшено',number(node.dropped),true],
+        ['Ошибки записи',number(node.write_errors),true],['Ошибки разбора',number(node.parse_errors),true],
+        ['Ограничено',number(node.throttled),true],
+        ['Ошибок SSH без адреса при перегрузке',number(node.reduced_ssh),true],
+      ]);
+      const streams = Object.entries(node.sources || {});
+      return `<article class="sv-stack sv-tight">
+        <div class="sv-between">
+          <div class="sv-wrap">
+            <span class="sv-mark ${issues || paused || ['error','stopped','lagging','stale'].includes(node.status)?'text-warn':node.status==='running'?'text-ok':'text-muted'}" aria-hidden="true"></span>
+            <strong>${esc(node.name || '#'+node.server_id)}</strong> ${help(stateLabel(node.status))}
+          </div>
+          <div class="sv-wrap">${help('Задержка · '+lag)}${svBtn('source-events','События',node.server_id,'sv-link')}</div>
+        </div>
+        ${node.last_error ? errorNotice(node.last_error) : ''}
+        ${node.partial ? '<div class="sv-warning">Синхронизирована только часть буфера.</div>' : ''}
+        ${paused ? `<div class="sv-warning">Данные неполны. Новые автоматические блокировки SSH приостановлены до ${esc(utcStamp(node.degraded_until))}.</div>` : ''}
+        ${num(node.reduced_ssh) ? `<div class="sv-note">При перегрузке часть ошибок SSH сохранена суммарно без IP и логина. Всего таких попыток за время наблюдения · ${number(node.reduced_ssh)}.</div>` : ''}
+        ${issues ? `<div class="sv-warning">Разрывов · ${number(node.gap_count)}  /  отброшено · ${number(node.dropped)}  /  ошибок · ${number(errors)}  /  ограничено · ${number(node.throttled)}</div>` : ''}
+        ${disclosure(container,'source-info-'+num(node.server_id),'Диагностика и каналы · '+streams.length,`
+          <div class="sv-pair">
+            ${diagnostics}
+            <div class="sv-list">${streams.map(([name,stream])=>`<div class="sv-line"><div class="sv-grow">
+              <strong>${esc(name)}</strong> ${help(stateLabel(stream?.state))}
+              ${help(stream?.last_event_at ? 'Последняя запись · '+utcStamp(stream.last_event_at) : 'Нет даты последнего события')}
+            </div></div>`).join('') || help('Коллектор не сообщил состояние отдельных каналов.')}</div>
+          </div>`)}
+      </article>`;
+    });
+    return `<div class="sv-stack">
+      <div class="sv-aside">
+        <section class="sv-panel sv-stack">
+          <div class="sv-between"><h3 class="sv-title">Состояние сбора · ${fmtNum(nodes.length)}</h3>
+            <button type="button" class="sv-link" data-nav="nodes">Серверы и агенты →</button></div>
+          ${gapCount ? `<div role="status" class="sv-warning">Обнаружены разрывы · ${fmtNum(gapCount)}. Для части периода события могут отсутствовать.</div>` : ''}
+          ${nodeList.join('<hr class="sv-divider">') || help('Нет данных об установленных коллекторах.')}
+          ${collectorHelp()}
+          ${panel?`<hr class="sv-divider"><h3 class="sv-title">Журнал панели</h3>
+            ${svFacts([['Последняя запись',number(panel.cursor),true],['Разрывы',number(panel.gap_count),true],
+              ['Синхронизация',panel.last_sync_at?utcStamp(panel.last_sync_at):'Нет данных',true]])}`:''}
+        </section>
+        <div class="sv-stack">
+          <section class="sv-panel sv-stack sv-tight">
+            <h3 class="sv-title">Проверка правил</h3>
+            ${data.profile_full ? '<div class="sv-warning">Достигнут лимит профилей. Для новых объектов анализ поведения может быть неполным.</div>' : ''}
+            ${data.profile_sampled ? '<div class="sv-warning">За сутки достигнут предел новых значений профиля на одной из нод. События доступны в журнале.</div>' : ''}
+            ${data.behavior_incomplete ? '<div class="sv-warning">За последние сутки расчёт риска достиг лимита. Проверьте сигналы вручную в разделе «Объекты».</div>' : ''}
+            ${run?.truncated ? '<div class="sv-warning">Анализ выполнен частично. Часть событий могла остаться без проверки.</div>' : ''}
+            ${run ? svFacts([['Проверено записей',number(run.scanned),true],['Последний запуск',run.ts?utcStamp(run.ts):'Нет данных',true]]) : help('Нет сведений о последней проверке.')}
+            ${list(run?.warnings).map(msg=>help(msg)).join('')}
+            <div><button type="button" class="sv-link" data-nav="rules">Открыть правила →</button></div>
+          </section>
+          <section class="sv-panel sv-stack sv-tight">
+            <h3 class="sv-title">Уведомления Telegram</h3>
+            ${svFacts([['В очереди',number(delivery.pending),true],['С ошибкой',number(delivery.failed),true],['Отправлено',number(delivery.sent),true]])}
+            ${num(delivery.failed) ? svBtn('source-retry','Повторить отправку','',BTN,isBusy('source-retry')) : ''}
+          </section>
+          <section class="sv-panel sv-stack sv-tight">
+            <h3 class="sv-title">Покрытие истории</h3>
+            ${svFacts([['Старейшая запись',storage.oldest_ts ? utcStamp(storage.oldest_ts) : 'Нет данных',true],
+              ['Хранится событий',number(storage.events),true],['Защищено делами',number(storage.protected),true],
+              ['Удалено без архива',number(storage.discarded),true],['Пропущено оснований',number(storage.skipped_evidence),true]])}
+            ${num(storage.archive_errors) ? `<div class="sv-warning">Ошибки архивации · ${fmtNum(storage.archive_errors)}</div>` : ''}
+            ${list(storage.daily).length ? disclosure(container,'daily-coverage','История поступления по дням UTC',
+              help('Записи до очистки журнала за последние 90 дней. Включены важные и критические события.'+
+                (storage.indexing?' История ещё пополняется.':''))+
+              list(storage.daily).map(d=>`<div class="sv-between"><time>${esc(d.day)}</time><span>${fmtNum(d.events)} записей · ${fmtNum(d.high)} важных</span></div>`).join('')) : ''}
+            ${storageWarning(storage)}
+            <div>${svBtn('source-view','Настроить хранение →','storage','sv-link')}</div>
+          </section>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function updateSourceField(el,changed) {
+    const key = el.dataset.svField.slice(7);
+    if (['name','format','mapping','text'].includes(key)) {
+      if (key === 'text') {
+        sources.fileName = '';
+        const size = container.querySelector('[data-import-size]');
+        if (size) size.textContent = importSize(el.value);
+      }
+      sources.importer[key] = el.value;
+      sources.result = null;
+      if (key==='format' && changed) render();
+      return;
+    }
+    const p = sources.policy;
+    if (!p) return;
+    if (key.startsWith('days-')) {
+      const field = key.slice(5);
+      if (Object.hasOwn(CAT_LABEL,field)) {
+        p.category_days ||= {};
+        if (el.value==='') delete p.category_days[field];
+        else p.category_days[field] = Number(el.value);
+      }
+    } else if (['archive_days','archive_gb','max_gb'].includes(key)) {
+      p[key] = el.value;
+      const hint = container.querySelector('[data-storage-reserve]');
+      if (hint) hint.innerHTML = storageReserve(p);
+    }
+  }
+
+  function storageReserve(policy) {
+    const size = (num(policy.max_gb)+num(policy.archive_gb))*1024**3;
+    const message = 'При сумме лимитов свыше 360 МиБ может понадобиться отдельная резервная копия данных Sirena из-за ограничения размера .dpm.';
+    return size>360*1024**2 ? `<div class="sv-warning">Суммарный лимит · ${fmtBytes(size)}. ${message}</div>` : help(message);
+  }
+
+  function storageWarning(storage) {
+    if(storage.paused)return '<div class="sv-warning" role="alert">Приём событий и импорт приостановлены. Идёт проверка сроков хранения. Если активные дела занимают весь лимит, проверьте их или увеличьте лимит с учётом свободного места. Приём возобновится автоматически. Пока он остановлен, буфер ноды может переполниться.</div>';
+    const overCount = num(storage.max_events)>0 && num(storage.events)>num(storage.max_events);
+    if (!overCount && !storage.over_budget) return '';
+    const reason = overCount ? 'Превышено число событий · '+fmtNum(storage.events)+' из '+fmtNum(storage.max_events)+'.' : 'Превышен лимит хранения.';
+    return `<div class="sv-warning">${reason} При очистке сохраняются все активные дела и связанные с ними записи. Проверьте лимиты и объём защищённых событий.</div>`;
+  }
+
+  function storageUsage(label,used,limitGB,sub) {
+    const limit = num(limitGB)*1024**3;
+    const percent = limit > 0 ? Math.max(0,Math.round(100*num(used)/limit)) : 0;
+    return `<section class="sv-panel sv-stack sv-tight">
+      <h3 class="sv-title">${esc(label)}</h3>
+      <div class="sv-wrap"><span class="sv-stat">${fmtBytes(used)}</span> ${limitGB==null?'':help(limit ? 'из '+fmtBytes(limit) : 'архивирование выключено')}</div>
+      ${limit ? `<div class="sv-meter ${percent>90?'text-warn':'text-brand'}" aria-label="Заполнение ${percent}%"><span style="width:${Math.min(100,percent)}%"></span></div>` : ''}
+      ${help(sub)}
+    </section>`;
+  }
+
+  function renderStorage(storage) {
+    const p = sources.policy;
+    if (!p) return empty('Не удалось получить параметры хранения.');
+    const saved = storage.policy || {};
+    const categories = rowsOf(CAT_LABEL).map(([field,label])=>svField('source-days-'+field,label,p.category_days?.[field] ?? '',null,
+      'type="number" step="1" min="1" max="90" placeholder="По умолчанию"')).join('');
+    return `<div class="sv-stack">
+      <div class="sv-pair">
+        ${storage.database==='dedicated'
+          ? storageUsage('Рабочая история',Math.max(0,num(storage.bytes)-num(storage.archive_bytes)),saved.max_gb,
+            'Событий · '+fmtNum(storage.events)+' / защищено делами · '+fmtNum(storage.protected))
+          : storageUsage('База панели целиком',storage.bytes,null,
+          'Событий · '+fmtNum(storage.events)+' / защищено делами · '+fmtNum(storage.protected))}
+        ${storageUsage('Архивы событий',storage.archive_bytes,saved.archive_gb,'В архиве · '+fmtNum(storage.archived))}
+      </div>
+      ${storageWarning(storage)}
+      <section class="sv-panel sv-stack">
+        <h3 class="sv-title">Лимиты и сроки</h3>
+        ${svFacts([['Общий срок',storage.retention_days ? fmtNum(storage.retention_days)+' дн.' : ''],
+          ['Максимум событий',storage.max_events ? fmtNum(storage.max_events) : '']])}
+        <div class="sv-columns">
+          ${svField('source-max_gb','Рабочая история, ГиБ',p.max_gb,null,'type="number" min="0.05" max="64" step="0.001"')}
+          ${svField('source-archive_gb','Архив, ГиБ',p.archive_gb,null,'type="number" min="0" max="64" step="0.001"')}
+          ${svField('source-archive_days','Хранить архив, дней',p.archive_days,null,'type="number" min="1" max="365" step="1"')}
+        </div>
+        ${storage.database==='embedded' ? help('Лимит рабочей истории в ГиБ применяется к выделенной базе Sirena. Для общей базы действуют сроки и ограничение числа событий.') : ''}
+        <div data-storage-reserve aria-live="polite">${storageReserve(p)}</div>
+        ${help('Нулевой объём архива отключает архивирование. События открытых дел защищены от штатной очистки.')}
+        ${disclosure(container,'category-days','Сроки для отдельных категорий · '+Object.keys(p.category_days || {}).length,
+          `<div class="sv-stack">${help('Введите от 1 до 90 дней. Оставьте поле пустым, чтобы применять общий срок хранения.')}
+          <div class="sv-columns sv-small">${categories}</div></div>`)}
+        <div class="sv-actions">
+          ${svBtn('source-save','Сохранить политику','',BTN_PRIMARY,isBusy('source-save'))}
+          ${svBtn('source-reset','Вернуть текущие параметры','',BTN,isBusy('source-save'))}
+          <button type="button" class="sv-link" data-nav="response">Общие настройки →</button>
+        </div>
+      </section>
+    </div>`;
+  }
+
+  function importSize(text) {
+    const lines = text ? text.split(/\r?\n/).filter(line=>line.trim()).length : 0;
+    return fmtBytes(new TextEncoder().encode(text).length)+' · строк '+fmtNum(lines);
+  }
+
+  function renderImport(data) {
+    const {name,format,text,mapping} = sources.importer;
+    const formats = {jsonl:'JSONL',syslog:'Syslog',web:'Web · Common / Combined',vpn:'VPN · JSONL'};
+    const result = sources.result;
+    const mapEditor = ['jsonl','vpn'].includes(format) ? disclosure(container,'import-map','Сопоставление полей',
+      `<div class="sv-stack sv-tight">${help('Слева поле Sirena, справа путь к значению в исходной записи. Оставьте пустым для стандартных имён.')}
+      ${svText('source-mapping','JSON',mapping,`rows="3" maxlength="8192" placeholder="${esc('{"event_type":"type","src_ip":"client.ip","ts":"time"}')}"`)}
+      ${svBtn('source-map','Подставить пример','','sv-link')}</div>`) : '';
+    return `<div class="sv-stack">
+      <section class="sv-panel sv-stack">
+        <div><h3 class="sv-title">Загрузить журнал</h3>
+          ${help('До 256 КиБ и 1 000 строк в UTF-8 на файл. Всего до 100 загрузок и 25 000 строк. Записи доступны в Охоте и при проверке правил. Они не запускают уведомления или реагирование.')}</div>
+        <div class="sv-columns">
+          ${svField('source-name','Название загрузки',name,null,'maxlength="100" placeholder="Журнал сервера за 18 декабря"')}
+          ${svField('source-format','Формат',format,rowsOf(formats))}
+        </div>
+        <label class="sv-file"><span>Выбрать файл журнала</span><input type="file" data-sv-file="log" accept=".log,.jsonl,.json,.txt,.ndjson,.syslog,text/plain,application/json" /></label>
+        ${sources.fileName?help('Прочитан файл · '+sources.fileName):''}
+        ${svText('source-text','Строки журнала',text,'rows="6" maxlength="262144" placeholder="Выберите файл или вставьте записи здесь"')}
+        <div class="sv-between">
+          <span class="sv-note" data-import-size>${esc(importSize(text))}</span>
+          ${help('Содержимое отправится на эту панель после подтверждения.')}
+        </div>
+        ${mapEditor}
+        <div class="sv-actions">
+          ${svBtn('source-import',isBusy('source-import')?'Импорт…':'Импортировать','',BTN_PRIMARY,isBusy('source-import'))}
+          ${svBtn('source-clear','Очистить','',BTN,isBusy('source-import'))}
+        </div>
+        ${result ? `<div class="sv-stack sv-tight" role="status">
+          <div class="sv-between"><strong>Добавлено · ${fmtNum(result.inserted)} / пропущено · ${fmtNum(result.skipped)}</strong>
+            ${result.id && result.inserted ? svBtn('source-import-open','Показать события',result.id) : ''}</div>
+          ${list(result.errors).map(error=>help(error)).join('')}
+        </div>` : ''}
+      </section>
+      <section class="sv-panel sv-stack">
+        <h3 class="sv-title">История загрузок</h3>
+        <div class="sv-list">${list(data.imports).map(row=>`<div class="sv-line">
+          <div class="sv-grow"><strong>${esc(row.name)}</strong>
+            ${help([formats[row.format] || row.format,fmtNum(row.count)+' событий',fmtTime(row.created_at)].join(' · '))}</div>
+          <div class="sv-actions">
+            ${svBtn('source-import-open','События',row.id)}
+            ${svBtn('source-import-remove','Удалить',row.id,BTN_BAD,isBusy('source-import-remove'))}
+          </div>
+        </div>`).join('') || empty('Загруженных журналов пока нет.')}</div>
+      </section>
+    </div>`;
+  }
+
+  function renderArchives() {
+    const first = sources.archivePage-sources.archiveOffset;
+    const page = list(sources.archives).slice(first,first+PAGE_SIZE);
+    const pager = sources.archiveTotal>PAGE_SIZE ? svPager('source-archive-page',sources.archivePage,sources.archiveTotal) : '';
+    return `<section class="sv-panel sv-stack">
+      <div class="sv-between">
+        <h3 class="sv-title">Архивы событий</h3>
+        ${svBtn('source-archive-hunt',sources.archiveTotal>ARCHIVE_BATCH?'Поиск за загруженный период':'Поиск по архивам')}
+      </div>
+      ${help('Файлы журналов JSONL сжаты gzip. Поиск по периоду ведётся по архивным данным в режиме чтения.')}
+      ${pager}
+      <div class="sv-list">${page.map(row=>`<div class="sv-line">
+        <div class="sv-grow"><strong>Архив #${num(row.id)}</strong>
+          ${help([fmtNum(row.count)+' событий',fmtBytes(row.bytes),fmtTime(row.created_at)].join(' · '))}
+          <span class="sv-data">${esc(utcStamp(row.first_ts))} — ${esc(utcStamp(row.last_ts))}</span>
+        </div>
+        <div class="sv-actions">
+          ${svBtn('source-archive-hunt','Искать за период',row.id)}
+          ${svBtn('source-archive-get','Скачать .jsonl.gz',row.id,BTN,isBusy('source-download'))}
+        </div>
+      </div>`).join('') || empty(sources.archives===null && !sources.error ? 'Загрузка…':'Архивов пока нет.')}</div>
+      ${pager}
+    </section>`;
+  }
+
+  function renderPackageInspection() {
+    const data = sources.inspection;
+    if (!data) return '';
+    const manifest = data.manifest || {};
+    const rows = list(data.events);
+    const notes = list(data.notes);
+    const measures = list(data.responses);
+    const related = list(data.related_alerts);
+    const alert = data.alert || {};
+    return `<section class="sv-panel sv-stack">
+      <div class="sv-between"><h3 class="sv-title">${esc(alert.title || 'Дело из архива')}</h3>
+        ${svBtn('source-package-close','Закрыть архив')}</div>
+      ${svFacts([['Формат','.sirena · v'+(manifest.version || '—')],['Подготовлен',utcStamp(manifest.created_at),true],
+        ['Чувствительные поля',manifest.redacted?'Скрыты':'Без маскирования'],
+        ['События',fmtNum(rows.length)+' из '+fmtNum(manifest.events ?? rows.length)],
+        ['Статус',ALERT_STATUS_LABEL[alert.status] || alert.status],['Гипотеза',alert.hypothesis],['Выводы',alert.resolution_note]])}
+      ${manifest.complete===false ? '<div class="sv-warning">Выгрузка неполная. Уточните недостающие данные в исходной системе.</div>' : ''}
+      ${data.evidence?.reason || alert.description ? help(data.evidence?.reason || alert.description) : ''}
+      ${manifest.events>rows.length?help('Показана часть истории. Для полного просмотра откройте файл автономным инструментом.'):''}
+      <div class="sv-list sv-scroll">
+        ${rows.map(row=>`<div class="sv-line"><div class="sv-grow"><div class="sv-wrap">
+          ${sevBadge(row.severity)}<strong>${esc(row.title || row.event_type)}</strong></div>
+          <div class="sv-caption">${esc([utcStamp(row.ts),row.server_name,row.src_ip,row.username].filter(Boolean).join(' · '))}</div>
+          ${row.summary?help(row.summary):''}</div></div>`).join('') || empty('В деле нет доступных событий.')}
+      </div>
+      ${notes.length ? disclosure(container,'package-notes','Заметки · '+notes.length,
+        notes.map(n=>`<div><strong>${esc(n.title || n.actor)}</strong><pre class="sv-snippet">${esc(n.content)}</pre></div>`).join('')) : ''}
+      ${measures.length ? disclosure(container,'package-actions','Меры · '+measures.length,
+        measures.map(row=>help([utcStamp(row.created_at),row.actor,row.action].filter(Boolean).join(' · '))).join('')) : ''}
+      ${related.length ? disclosure(container,'package-related','Связанные инциденты · '+related.length,
+        related.map(row=>help('#'+num(row.id)+' · '+row.title)).join('')) : ''}
+    </section>`;
+  }
+
+  function renderPackages() {
+    const file = sources.packageFile;
+    return `<div class="sv-stack">
+      <div class="sv-pair">
+        <section class="sv-panel sv-stack">
+          <div><h3 class="sv-title">Открыть архив .sirena</h3>
+            ${help('До 1 МиБ. Файл отправляется на панель только для просмотра после нажатия «Открыть». Записи не добавляются в рабочую историю.')}</div>
+          <label class="sv-file"><span>Файл расследования</span>
+            <input type="file" data-sv-file="package" accept=".sirena" ${isBusy('source-inspect')?'disabled':''} />
+          </label>
+          ${file?help(file.name+' · '+fmtBytes(file.size)):''}
+          <div class="sv-actions">
+            ${svBtn('source-inspect',isBusy('source-inspect')?'Проверка…':'Открыть','',BTN_PRIMARY,!file || isBusy('source-inspect'))}
+            ${file?svBtn('source-package-close','Сбросить','',BTN,isBusy('source-inspect')):''}
+          </div>
+        </section>
+        <section class="sv-panel sv-stack">
+          <div><h3 class="sv-title">Просмотр без подключения</h3>
+            ${help('Скачайте инструмент и откройте терминал в папке с обоими файлами. Укажите имя своего архива вместо case.sirena. Для запуска нужен Node.js 22.13 или новее.')}</div>
+          <code class="sv-snippet">node standalone.mjs open case.sirena</code>
+          ${disclosure(container,'standalone-help','Поиск и проверка правил локально',`<div class="sv-stack sv-tight">
+            ${help('Для Охоты укажите имя своего журнала или дела. Остальные параметры доступны через --help.')}
+            <code class="sv-snippet">node standalone.mjs hunt log.jsonl --q "event.type = ssh_login LAST 7d"</code>
+            ${help('В редакторе правил нажмите «Скачать правило JSON» и положите rule.json рядом с журналом.')}
+            <code class="sv-snippet">node standalone.mjs replay log.jsonl --rule rule.json</code>
+          </div>`)}
+          <div>${svBtn('source-tool','Скачать standalone.mjs','',BTN,isBusy('source-tool'))}</div>
+        </section>
+      </div>
+      ${renderPackageInspection()}
+    </div>`;
+  }
+
+  function renderSources() {
+    const data = sources.data;
+    const tabs = svTabs('source-view','Разделы источников',[
+      ['quality','Качество данных'],['import','Импорт'],['storage','Хранение'],['archives','Архивы событий'],['package','Дело .sirena'],
+    ],sources.view);
+    let content = '';
+    if (sources.view==='package') content = renderPackages();
+    else if (!data) content = loading ? help('Загрузка…') : '';
+    else if (sources.view==='storage') content = renderStorage(data.storage || {});
+    else if (sources.view==='import') content = renderImport(data);
+    else if (sources.view==='archives') content = renderArchives();
+    else content = renderSourceDiagnostics(data);
+    return `<div class="sv-stack">${tabs}${errorNotice(sources.error)}${content}</div>`;
+  }
+
+  async function readStudioFile(input) {
+    if (!isAdmin() || disposed || section!=='sources') return;
+    const file = input.files?.[0];
+    if (!file) return;
+    const ticket = (sources.readTicket || 0)+1;
+    sources.readTicket = ticket;
+    sources.error = '';
+    try {
+      if (input.dataset.svFile==='package') {
+        sources.packageFile = null;
+        sources.inspection = null;
+        if (!/\.sirena$/i.test(file.name)) throw new Error('Выберите файл .sirena.');
+        if (file.size>1024*1024) throw new Error('Архив больше 1 МиБ. Откройте его локально командой node standalone.mjs open case.sirena.');
+        if (!file.size) throw new Error('Архив пуст.');
+        sources.packageFile = file;
+      } else {
+        if (file.size>256*1024) throw new Error('Журнал больше 256 КиБ. Разделите его на несколько частей.');
+        const bytes = await file.arrayBuffer();
+        if (ticket!==sources.readTicket || disposed) return;
+        const text = new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+        if (!text.trim()) throw new Error('Файл журнала пуст.');
+        sources.importer.text = text;
+        sources.importer.name ||= file.name.slice(0,100);
+        sources.fileName = file.name;
+        sources.result = null;
+      }
+    } catch (error) {
+      if (ticket===sources.readTicket) sources.error = errText(error,'Не удалось прочитать файл');
+    }
+    render();
+  }
+
+  function archivePeriod(row) {
+    const first = Date.parse(row?.first_ts);
+    const last = Date.parse(row?.last_ts);
+    return Number.isFinite(first) && Number.isFinite(last)
+      ? {from:new Date(Math.floor(first/60000)*60000).toISOString(),to:new Date(Math.ceil(last/60000)*60000).toISOString()} : {};
+  }
+
+  function storagePolicy() {
+    const {max_gb,archive_gb,archive_days,category_days} = sources.policy;
+    const valid = (value,min,max,integer=false) => value!=='' && Number.isFinite(Number(value)) && Number(value)>=min && Number(value)<=max
+      && (!integer || Number.isInteger(Number(value)));
+    if (!valid(max_gb,.05,64)) throw new Error('Объём рабочей истории должен быть от 0,05 до 64 ГиБ.');
+    if (!valid(archive_gb,0,64)) throw new Error('Объём архива должен быть от 0 до 64 ГиБ.');
+    if (!valid(archive_days,1,365,true)) throw new Error('Срок хранения архива должен быть от 1 до 365 дней.');
+    if (Object.values(category_days || {}).some(value=>!valid(value,1,90,true))) throw new Error('Срок хранения категории должен быть от 1 до 90 дней.');
+    return {max_gb:num(max_gb),archive_gb:num(archive_gb),archive_days:num(archive_days),category_days:{...category_days}};
+  }
+
+  async function importJournal() {
+    const {format,name,text,mapping} = sources.importer;
+    if (!name.trim() || !text.trim()) throw new Error('Укажите название и содержимое журнала.');
+    if (new TextEncoder().encode(text).length>256*1024 || text.trimEnd().split(/\r?\n/).length>1000) throw new Error('Одна загрузка ограничена 256 КиБ и 1 000 строками.');
+    const payload = {format,name:name.trim(),text};
+    if (['jsonl','vpn'].includes(format) && mapping.trim()) {
+      try { payload.mapping = JSON.parse(mapping); } catch { throw new Error('Проверьте синтаксис JSON для сопоставления полей.'); }
+      const map = payload.mapping;
+      if (!map || Array.isArray(map) || typeof map!=='object' || Object.values(map).some(v=>typeof v!=='string')) {
+        throw new Error('Сопоставление полей должно быть объектом JSON со строковыми значениями.');
+      }
+    }
+    if (!await ctx.confirm?.({title:'Импортировать журнал?',message:payload.name+' · '+importSize(text)+'. Журнал будет доступен для анализа в панели.',confirmLabel:'Импортировать'})) return;
+    await studioWrite('source-import',sources,async()=>{
+      const data = await apiPost(ctx,'/sources/import',payload);
+      sources.result = data;
+      if (num(data.inserted)>0) {
+        sources.importer.text = ''; sources.importer.name = ''; sources.fileName = '';
+      }
+      await loadSection(true);
+    });
+  }
+
+  async function sourceAction(action,value) {
+    sources.error = '';
+    if (action==='source-view') {
+      sources.view = value;
+      render();
+      if (value==='archives' && !sources.archives) await loadArchives();
+    } else if (action==='source-events') {
+      openHunt('host = '+num(value)+' LAST 24h');
+      return;
+    } else if (action==='source-reset') {
+      sources.policy = structuredClone(sources.data.storage.policy);
+    } else if (action==='source-save') {
+      const policy = storagePolicy();
+      if (!await ctx.confirm?.({title:'Изменить политику хранения?',message:'Сокращение сроков и лимитов может привести к удалению старых записей при очистке.',confirmLabel:'Применить',danger:true})) return;
+      await studioWrite('source-save',sources,async()=>{
+        const res = await apiFetch(ctx,'/sources/policy',{method:'PUT',body:JSON.stringify(policy)});
+        sources.policy = structuredClone(res.policy);
+        toast('Политика хранения сохранена','success');
+        await loadSection(true);
+      });
+    } else if (action==='source-retry') {
+      if (!await ctx.confirm?.({title:'Повторить отправку?',message:'Панель повторно поставит в очередь уведомления с ошибками. Если подтверждение потеряно, возможны дубли.',confirmLabel:'Повторить'})) return;
+      await studioWrite('source-retry',sources,async()=>{
+        const res = await apiPost(ctx,'/sources/retry',{});
+        toast('В очереди на повторную отправку · '+fmtNum(res.queued),'success');
+        await loadSection(true);
+      });
+    } else if (action==='source-map') {
+      sources.importer.mapping = JSON.stringify({event_type:'type',src_ip:'client.ip',ts:'time'},null,2);
+    } else if (action==='source-clear') {
+      sources.importer = {name:'',format:'jsonl',text:'',mapping:''};
+      sources.result = null;
+      sources.fileName = '';
+      sources.readTicket = (sources.readTicket || 0)+1;
+    } else if (action==='source-import') {
+      await importJournal();
+    } else if (action==='source-import-remove') {
+      const item = list(sources.data.imports).find(row=>num(row.id)===num(value));
+      if (!item || !await ctx.confirm?.({title:'Удалить загрузку?',message:item.name+' · событий '+fmtNum(item.count)+'. Записи этой загрузки больше не будут доступны в поиске.',confirmLabel:'Удалить',danger:true})) return;
+      await studioWrite('source-import-remove',sources,async()=>{
+        await apiFetch(ctx,'/sources/import/'+num(value),{method:'DELETE'});
+        if (num(sources.result?.id)===num(value)) sources.result = null;
+        await loadSection(true);
+      });
+    } else if (action==='source-import-open') {
+      const item = list(sources.data.imports).find(row=>num(row.id)===num(value));
+      openHunt('',{origin:'import',import_id:num(value),...archivePeriod(item)});
+      return;
+    } else if (action==='source-archive-page') {
+      await loadArchives(num(value),false);
+    } else if (action==='source-archive-hunt') {
+      const item = list(sources.archives).find(row=>num(row.id)===num(value));
+      const range = item ? archivePeriod(item) : archivePeriod({
+        first_ts:list(sources.archives).map(row=>row.first_ts).filter(Boolean).sort()[0],
+        last_ts:list(sources.archives).map(row=>row.last_ts).filter(Boolean).sort().at(-1),
+      });
+      openHunt('',{origin:'archive',...range}); return;
+    } else if (action==='source-archive-get') {
+      await studioWrite('source-download',sources,async()=>{
+        const data = await apiPost(ctx,'/sources/archives/'+num(value),{});
+        if (!disposed) downloadBinary(data.data,`sirena-events-${num(value)}.jsonl.gz`,'application/gzip');
+      });
+    } else if (action==='source-inspect') {
+      const file = sources.packageFile;
+      if (!file || file.size>1024*1024) return;
+      await studioWrite('source-inspect',sources,async()=>{
+        const encoded = bytesAsBase64(await file.arrayBuffer());
+        if (disposed || file!==sources.packageFile) return;
+        const data = await apiPost(ctx,'/packages/inspect',{data:encoded});
+        if (file===sources.packageFile) sources.inspection = data;
+      });
+    } else if (action==='source-tool') {
+      await studioWrite('source-tool',sources,async()=>{
+        const data = await apiFetch(ctx,'/packages/tool');
+        if (!disposed) downloadBinary(data.data,'standalone.mjs','text/javascript;charset=utf-8');
+      });
+    } else if (action==='source-package-close') {
+      sources.packageFile = null;
+      sources.inspection = null;
+    }
+    render();
+  }
+
+  // Все действия новой рабочей области проходят через один делегированный обработчик.
+  function updateStudioField(el,changed) {
+    const key = el.dataset.svField;
+    const value = el.type==='checkbox' ? Boolean(el.checked) : el.value;
+    if (key === 'entity-q') { entity.q = value; return; }
+    if (key === 'query' || key.startsWith('hunt-')) {
+      if (key === 'hunt-name') { hunt.name = value; return; }
+      if (key === 'hunt-field') {
+        hunt.condition.field = value;
+        if (NUMERIC_KEYS.includes(value) && !['=','!='].includes(hunt.condition.op)) hunt.condition.op = '=';
+        if (changed) render();
+        return;
+      }
+      if (key === 'hunt-op') { hunt.condition.op = value; return; }
+      if (key === 'hunt-value') { hunt.condition.value = value; return; }
+      if (key === 'query') {
+        if (value === hunt.q) return;
+        hunt.q = value;
+      }
+      else if (key === 'hunt-origin') { hunt.origin = value; hunt.import_id = null; }
+      else if (key === 'hunt-from' || key === 'hunt-to') {
+        hunt[key.slice(5)] = utcInput(value);
+        if (value) hunt.q = hunt.q.replace(/\bLAST\s+\d+[mhd]\s*$/i,'').trim();
+      }
+      invalidateHunt();
+      if (key === 'query') {
+        const panel = container.querySelector('[data-query-hints]');
+        if (panel) panel.innerHTML = el.selectionStart==null || el.selectionStart===value.length ? renderQueryHints() : '';
+      } else if (changed) render();
+      return;
+    }
+    if (key.startsWith('case-')) {
+      if (modals.caseDetail) modals.caseDetail[key.slice(5)] = value;
+      return;
+    }
+    if (key.startsWith('rule-') && isAdmin()) { updateRuleField(el,changed); return; }
+    if (key.startsWith('source-') && isAdmin()) { updateSourceField(el,changed); return; }
+  }
+
+  async function onStudioAction(d,el) {
+    const action = d.sv;
+    const value = d.value || '';
+    if (disposed || !canRead() || el?.disabled) return;
+    try {
+      if (action === 'event-view') {
+        if (eventView === value) return;
+        eventView = value;
+        if (value==='hunt' && !hunt.committed && !hunt.q) {
+          const f = eventsState.filter;
+          const q = [['server_id','host'],['category','category'],['severity','severity'],['src_ip','source.ip'],['username','user']]
+            .filter(([key])=>f[key]).map(([key,name])=>name+' = '+(name==='host'?num(f[key]):JSON.stringify(f[key]))).join(' AND ');
+          Object.assign(hunt,{q,from:f.from,to:f.to,caseId:f.alert_id || null});
+        }
+        await loadSection();
+        return;
+      }
+      if (action === 'signal') {
+        const signal = overview?.sirena?.signals?.[num(value)];
+        if (!signal) return;
+        if (signal.alert_id) await openCaseDetail(num(signal.alert_id));
+        else if (Object.hasOwn(ENTITY_LABELS,signal.kind) && signal.value) openEntity(signal.kind,signal.value);
+        else if (signal.server_id) openEntity('host',String(signal.server_id));
+        else openHunt('');
+        return;
+      }
+      if (action==='overview-analysis') return await overviewAnalysis();
+      if (action==='overview-collapse') { analyticsState.inline=false; render(); return; }
+      if (action.startsWith('hunt-')) await huntAction(action,value);
+      else if (action.startsWith('entity-')) await entityAction(action,value,d);
+      else if (action.startsWith('case-')) await caseAction(action,value,d);
+      else if (action.startsWith('rule-') && isAdmin()) await ruleAction(action,value,d);
+      else if (action === 'sources' && isAdmin()) switchStudio('sources',{sources:value || 'quality'});
+      else if (action.startsWith('source-') && isAdmin()) await sourceAction(action,value,d);
+    } catch (error) {
+      if (disposed) return;
+      if (action.startsWith('rule-')) { detection.error = errText(error,'Проверьте правило'); render(); }
+      else if (action.startsWith('source-')) { sources.error = errText(error,'Операция не выполнена'); render(); }
+      else toast(errText(error,'Операция не выполнена'),'error');
+    }
+  }
+
   function eventsQueryString(extraLimit) {
     const f = eventsState.filter;
     const params = new URLSearchParams();
-    if (f.alert_id) params.set('alert_id', f.alert_id);
+    if (f.alert_id) {
+      params.set('alert_id', f.alert_id);
+      if (f.linked) params.set('linked','1');
+    }
+    if (f.from) params.set('from',f.from);
+    if (f.to) params.set('to',f.to);
     if (f.server_id) params.set('server_id', f.server_id);
     if (f.category) params.set('category', f.category);
     if (f.severity) params.set('severity', f.severity);
@@ -1638,7 +3611,7 @@ export function mount(container, ctx) {
     const sevOptions = ['<option value="">Любая критичность</option>']
       .concat(Object.keys(SEV_LABEL).map((s) => `<option value="${s}" ${f.severity === s ? 'selected' : ''}>${esc(SEV_LABEL[s])}</option>`)).join('');
 
-    const advanced = [f.category, f.src_ip, f.username].filter(Boolean).length;
+    const advanced = [f.category, f.src_ip, f.username, f.from, f.to].filter(Boolean).length;
     const filterBar = `<div class="space-y-2">
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
         <input data-f="q" value="${esc(f.q)}" placeholder="Поиск: текст, процесс, IP, #инцидент" aria-label="Поиск событий" class="lg:col-span-2 ${INPUT_CLS}" />
@@ -1652,6 +3625,8 @@ export function mount(container, ctx) {
           <input data-f="username" value="${esc(f.username)}" placeholder="Пользователь" aria-label="Пользователь" class="${INPUT_CLS}" />
         </div>
         <div class="flex items-center gap-2 flex-wrap">
+          <label class="sv-label">С, UTC <input data-f="from" type="datetime-local" value="${f.from ? utcStamp(f.from,'field') : ''}" class="${INPUT_CLS}" /></label>
+          <label class="sv-label">По, UTC <input data-f="to" type="datetime-local" value="${f.to ? utcStamp(f.to,'field') : ''}" class="${INPUT_CLS}" /></label>
           <button type="button" data-events-reset class="${BTN}">Сбросить</button>
           <button type="button" data-export="json" class="${BTN}">${icon('download', 'h-4 w-4')}Экспорт JSON</button>
           <button type="button" data-export="csv" class="${BTN}">${icon('download', 'h-4 w-4')}Экспорт CSV</button>
@@ -1672,6 +3647,7 @@ export function mount(container, ctx) {
           <span class="font-mono text-xs text-faint tabular-nums">${fmtTime(evTs(ev))}</span>
           ${sevBadge(ev.severity)}
           ${catBadge(ev.category)}
+          ${svOrigin(ev)}
           <span class="text-xs text-muted">${esc(ev.server_name || nodeName(ev.server_id))}</span>
           ${count > 1 ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium bg-brand-soft text-ink">×${count}</span>` : ''}
           ${mitre ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium bg-warn-soft text-warn font-mono">${esc(mitre)}</span>` : ''}
@@ -1689,7 +3665,7 @@ export function mount(container, ctx) {
     };
 
     const list = rows.length === 0
-      ? `<div class="bg-card border border-line rounded-2xl p-6 text-center text-sm text-muted">${eventsState.loaded ? (f.alert_id && ![f.server_id, f.category, f.severity, f.src_ip, f.username, f.q, f.offset].some(Boolean) ? 'Связанные события больше не доступны' : 'События не найдены — измените фильтры') : 'Загрузка событий…'}</div>`
+      ? `<div class="bg-card border border-line rounded-2xl p-6 text-center text-sm text-muted">${eventsState.loaded ? (f.alert_id && ![f.server_id, f.category, f.severity, f.src_ip, f.username, f.q, f.from, f.to, f.offset].some(Boolean) ? 'Связанные события больше не доступны' : 'События не найдены — измените фильтры') : 'Загрузка событий…'}</div>`
       : `<div class="space-y-2">${rows.map(rowHtml).join('')}</div>`;
 
     const pager = `<div class="flex items-center justify-between flex-wrap gap-2">
@@ -1706,6 +3682,7 @@ export function mount(container, ctx) {
         <span class="truncate">События инцидента <span class="font-mono">#${esc(f.alert_id)}</span>${f.alert_label ? `: <strong class="text-ink font-medium">${esc(f.alert_label)}</strong>` : ''}</span>
       </div>
       <div class="flex items-center gap-3 shrink-0">
+        <button type="button" data-open-case="${num(f.alert_id)}" class="text-ink underline btn-press">Вернуться к делу</button>
         <button type="button" data-nav="alerts" class="text-ink underline btn-press">К инцидентам</button>
         <button type="button" data-events-clear-alert class="text-ink underline btn-press">Показать все события</button>
       </div>
@@ -1735,7 +3712,7 @@ export function mount(container, ctx) {
     const sevOptions = ['<option value="">Любая критичность</option>']
       .concat(Object.keys(SEV_LABEL).map((s) => `<option value="${s}" ${f.severity === s ? 'selected' : ''}>${esc(SEV_LABEL[s])}</option>`)).join('');
 
-    const sshBar = !ctx.readOnly && f.status === 'open' && alertsState.sshSummary
+    const sshBar = isAdmin() && f.status === 'open' && alertsState.sshSummary
       ? `<div class="bg-card border border-line rounded-2xl p-4 flex items-center gap-3 flex-wrap" style="border-left:3px solid var(--color-warn);">
         <div class="min-w-0 flex-1">
           <div class="text-sm font-semibold text-ink">Перебор SSH</div>
@@ -1746,7 +3723,7 @@ export function mount(container, ctx) {
       : '';
 
     const selCount = selectedAlerts.size;
-    const selBar = !ctx.readOnly && selCount > 0
+    const selBar = isAdmin() && selCount > 0
       ? `<div class="bg-card border border-line rounded-2xl p-3 flex items-center gap-2 flex-wrap">
         <span class="text-sm text-ink">Выбрано: <span class="font-mono tabular-nums">${fmtNum(selCount)}</span></span>
         <button type="button" data-respond-selected class="${BTN_BAD}">${icon('ban', 'h-4 w-4')}Реагировать и закрыть</button>
@@ -1774,12 +3751,14 @@ export function mount(container, ctx) {
       const sevColor = { critical: 'var(--color-bad)', high: 'var(--color-warn)', medium: 'var(--color-info)', low: 'var(--color-faint)', info: 'var(--color-faint)' }[String(a.severity || 'info').toLowerCase()] || 'var(--color-faint)';
       const actions = [];
       const responseActions = [];
-      const canRespond = !ctx.readOnly && a.rule_id === 'ssh_bruteforce' && a.src_ip && a.status !== 'resolved';
+      const canRespond = isAdmin() && isLinux(a) && a.rule_id === 'ssh_bruteforce' && a.src_ip && a.status !== 'resolved';
       if (!ctx.readOnly) {
         if (canRespond) responseActions.push(`<button type="button" data-alert-respond="${Number(a.id)}" class="${BTN_BAD}">${icon('ban', 'h-4 w-4')}Заблокировать и закрыть</button>`);
         if (a.status === 'open') actions.push(`<button type="button" data-alert-ack="${Number(a.id)}" class="${BTN}">В работу</button>`);
         if (a.status !== 'resolved') actions.push(`<button type="button" data-alert-resolve="${Number(a.id)}" class="${BTN}">Решён</button>`);
         if (a.status === 'resolved') actions.push(`<button type="button" data-alert-reopen="${Number(a.id)}" class="${BTN}">Переоткрыть</button>`);
+      }
+      if (isAdmin() && isLinux(a)) {
         if (a.src_ip && !blocked) responseActions.push(`<button type="button" data-block-ip="${esc(a.src_ip)}" data-block-server="${Number(a.server_id)}" class="${BTN_BAD}">${icon('ban', 'h-4 w-4')}Заблокировать IP</button>`);
         if (a.src_ip && blocked) responseActions.push(`<button type="button" data-unblock-ip="${esc(a.src_ip)}" data-unblock-server="${Number(a.server_id)}" class="${BTN}">Разблокировать</button>`);
         if (a.src_ip) responseActions.push(`<button type="button" data-kill-ssh="${esc(a.src_ip)}" data-kill-server="${Number(a.server_id)}" class="${BTN}">Сбросить SSH-сессии</button>`);
@@ -1796,8 +3775,8 @@ export function mount(container, ctx) {
       return `<div class="bg-card border border-line rounded-2xl p-4" style="border-left:3px solid ${sevColor};">
         <div class="flex items-center gap-2 flex-wrap">
           ${!ctx.readOnly && canRespond ? `<input type="checkbox" data-alert-select="${Number(a.id)}" ${selectedAlerts.has(Number(a.id)) ? 'checked' : ''} class="w-4 h-4 shrink-0" aria-label="Выбрать инцидент" />` : ''}
-          ${sevBadge(a.severity)}
-          <span class="text-sm font-semibold text-ink">${esc(a.title || 'Инцидент')}</span>
+          ${sevBadge(a.severity)} ${svOrigin(a)}
+          <span class="text-sm font-semibold text-ink">#${num(a.id)} · ${esc(a.title || 'Инцидент')}</span>
           <span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium ${ALERT_STATUS_CLASS[a.status] || 'bg-soft text-muted'}">${esc(ALERT_STATUS_LABEL[a.status] || a.status || '')}</span>
           ${a.is_manual ? '<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium bg-accent-soft text-accent">Ручной</span>' : ''}
           ${mitre ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium bg-warn-soft text-warn font-mono">${esc(mitre)}</span>` : ''}
@@ -1959,14 +3938,14 @@ export function mount(container, ctx) {
           <span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium ${NODE_STATUS_CLASS[st] || NODE_STATUS_CLASS.not_installed}">${esc(NODE_STATUS_LABEL[st] || st)}</span>
         </div>
         <div class="mt-2 flex items-center gap-2 flex-wrap text-xs">
-          ${n.installed && n.auditd_mode ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 font-medium ${n.auditd_mode === 'active' ? 'bg-ok-soft text-ok' : 'bg-warn-soft text-warn'}">auditd: ${n.auditd_mode === 'active' ? 'активен' : 'fallback /proc'}</span>` : ''}
+          ${n.installed && n.auditd_mode ? pill(({active:'auditd активен',fallback:'Выборка /proc',disabled:'Сбор процессов отключён'})[n.auditd_mode] || 'auditd · нет данных',n.auditd_mode==='active'?'ok':'muted') : ''}
           ${n.installed && n.firewall_backend ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 font-medium bg-info-soft text-info">${esc(n.firewall_backend)}</span>` : ''}
           ${n.installed && n.agent_version ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 font-medium bg-soft text-muted font-mono">v${esc(n.agent_version)}</span>` : ''}
           ${f2b ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 font-medium ${f2b.running ? 'bg-ok-soft text-ok' : f2b.installed ? 'bg-warn-soft text-warn' : 'bg-soft text-faint'}">Fail2ban: ${f2b.running ? `активен (${fmtNum(f2b.banned_total)})` : f2b.installed ? 'остановлен' : 'нет'}</span>` : ''}
           ${hyg?.score != null ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 font-medium font-mono tabular-nums ${hygTone}">Гигиена: ${num(hyg.score)}/${num(hyg.max_score, 100)}</span>` : ''}
           ${modules.length ? disclosure(container, 'modules-' + Number(n.server_id), 'Модули', `
             <div class="flex flex-wrap gap-2">
-              ${modules.map((m) => `<span class="inline-flex items-center rounded-lg px-2 py-0.5 font-medium bg-accent-soft text-accent">${esc(catLabel(m) === m ? m : catLabel(m))}</span>`).join('')}
+              ${modules.map((m) => `<span class="inline-flex items-center rounded-lg px-2 py-0.5 font-medium bg-accent-soft text-accent">${esc(MODULES.find(mod=>mod.key===m)?.label || catLabel(m))}</span>`).join('')}
             </div>
           `) : ''}
         </div>
@@ -2440,7 +4419,7 @@ export function mount(container, ctx) {
       <div class="flex items-center justify-between gap-2 flex-wrap">
         <div>
           <div class="text-sm font-semibold text-ink">Пользовательские правила корреляции (${fmtNum(customRules.length)})</div>
-          <div class="text-xs text-faint mt-0.5">Собственные триггеры алертов по категории, типу или тексту события с порогом за окно времени</div>
+          <button type="button" class="sv-link" data-nav="rules">Последовательности, версии и проверка на истории →</button>
         </div>
         ${ctx.readOnly ? '' : `<button type="button" data-open-rule-modal class="${BTN}">+ Добавить правило</button>`}
       </div>
@@ -2499,7 +4478,7 @@ export function mount(container, ctx) {
       : '';
     const mitre = [ev.mitre_tactic, ev.mitre_technique || ev.mitre].filter(Boolean).join(' · ');
     const resp = [];
-    if (!ctx.readOnly) {
+    if (isAdmin() && isLinux(ev)) {
       if (ev.src_ip) {
         resp.push(`<button type="button" data-ev-block-node="${esc(ev.src_ip)}" data-ev-server="${Number(ev.server_id)}" class="${BTN_BAD}">Заблокировать IP на ноде</button>`);
         resp.push(`<button type="button" data-ev-block-all="${esc(ev.src_ip)}" class="${BTN_BAD}">Заблокировать на всех нодах</button>`);
@@ -2508,23 +4487,29 @@ export function mount(container, ctx) {
       if (num(ev.pid) > 1) {
         resp.push(`<button type="button" data-ev-kill-pid="${num(ev.pid)}" data-ev-server="${Number(ev.server_id)}" class="${BTN_BAD}">Завершить процесс (PID ${num(ev.pid)})</button>`);
       }
-      resp.push(`<button type="button" data-ev-to-case="${Number(ev.id)}" class="${BTN_PRIMARY}">+ В расследование</button>`);
       resp.push(`<button type="button" data-ev-exclude="${Number(ev.id)}" class="${BTN}">В исключения</button>`);
     }
-    if (ev.src_ip) {
+    if (isAdmin() && isLinux(ev) && ev.src_ip) {
       resp.push(`<button type="button" data-pivot-ip="${esc(ev.src_ip)}" class="${BTN}">Сводка IP</button>`);
       resp.push(`<button type="button" data-ev-filter-ip="${esc(ev.src_ip)}" class="${BTN}">Фильтровать по IP</button>`);
     }
 
     return modalShell(`
-      ${modalHeader(ev.title || 'Событие', `${catLabel(ev.category)} · ${ev.server_name || nodeName(ev.server_id)} · ${fmtTime(evTs(ev))}`)}
+      ${modalHeader(ev.title || 'Событие', [catLabel(ev.category),ev.server_name || (ev.server_id ? nodeName(ev.server_id) : ''),fmtTime(evTs(ev))].filter(Boolean).join(' · '))}
       <div class="p-5 space-y-4 overflow-x-auto" style="overflow-y:auto;">
         <div class="flex items-center gap-2 flex-wrap">
           ${sevBadge(ev.severity)}
-          ${catBadge(ev.category)}
+          ${catBadge(ev.category)} ${svOrigin(ev)}
           ${num(ev.count, 1) > 1 ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium bg-brand-soft text-ink">×${num(ev.count)} повторов</span>` : ''}
         </div>
-        ${ev.summary ? `<div class="text-sm text-muted">${esc(ev.summary)}</div>` : ''}
+        ${isAdmin() && ev.summary ? `<div class="text-sm text-muted">${esc(ev.summary)}</div>` : ''}
+        ${!isEvidence(ev) ? '<div class="sv-warning">Только просмотр. Эта запись не участвует в реагировании и расследованиях.</div>' : ''}
+        ${svFacts([['Тип',ev.event_type,true],['Время события',utcStamp(evTs(ev)),true],
+          ['Исходный источник',ev.source_origin && ev.source_origin!==ev.origin ? ORIGINS[ev.source_origin] || ev.source_origin : ''],
+          ['Конец серии',ev.end_ts && ev.end_ts!==ev.ts && num(ev.count)>1 ? utcStamp(ev.end_ts) : '',true],
+          ['Принято',ev.ingested_at ? utcStamp(ev.ingested_at) : '',true],
+          ['IP источника',ev.src_ip,true],['Страна',ev.country],['ASN',ev.asn,true],['Субъект',ev.actor_key,true],['Объект',ev.entity_id,true],['Контекст',ev.context_note]])}
+        ${renderEventCaseLinks(ev)}
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           ${field('Пользователь', ev.username)}
           ${field('Процесс', ev.process_name)}
@@ -2533,22 +4518,19 @@ export function mount(container, ctx) {
           ${field('Соединение', conn)}
           ${field('MITRE ATT&CK', mitre)}
         </div>
-        ${ev.cmdline ? `<div>
+        ${isAdmin() && ev.cmdline ? `<div>
           <div class="text-xs text-faint">Командная строка</div>
           <pre class="mt-1 font-mono text-xs text-ink bg-paper border border-line rounded-xl p-3 break-all" style="white-space:pre-wrap;">${esc(ev.cmdline)}</pre>
         </div>` : ''}
-        ${details ? `<div>
+        ${isAdmin() && details ? `<div>
           <div class="text-xs text-faint">Детали</div>
           <pre class="mt-1 font-mono text-xs text-ink bg-paper border border-line rounded-xl p-3 break-all" style="white-space:pre-wrap;">${esc(JSON.stringify(details, null, 2))}</pre>
         </div>` : ''}
-        ${ev.raw_log || ev.raw ? `<div>
+        ${isAdmin() && (ev.raw_log || ev.raw) ? `<div>
           <div class="text-xs text-faint">Сырой журнал</div>
           <pre class="mt-1 font-mono text-xs text-muted bg-paper border border-line rounded-xl p-3 break-all" style="white-space:pre-wrap;max-height:12rem;overflow:auto;">${esc(ev.raw_log || ev.raw)}</pre>
         </div>` : ''}
-        <div class="border-t border-line pt-3">
-          <div class="text-xs text-faint">Активное реагирование</div>
-          <div class="mt-2 flex items-center gap-2 flex-wrap">${resp.join('') || '<span class="text-xs text-faint">Нет доступных действий</span>'}</div>
-        </div>
+        ${resp.length ? disclosure(container, 'event-response', 'Реагирование и исключения', `<div class="sv-wrap">${resp.join('')}</div>`) : ''}
       </div>
     `, { maxWidth: '46rem' });
   }
@@ -2598,6 +4580,16 @@ export function mount(container, ctx) {
     `, { maxWidth: '46rem' });
   }
 
+  function collectorHelp() {
+    return disclosure(container,'collector-limits','Модули и нагрузка на сервер',`<div class="sv-stack sv-tight sv-note">
+      <p>Отключите «Процессы» (auditd), чтобы остановить проверку /proc. Коллектор использует уже работающий auditd. Отключение модуля «Сеть» (network) останавливает опрос ss.</p>
+      <p>Проверки WordPress входят в модуль web. Контроль изменений ключей, учётных записей, cron и служб работает, пока включён FIM или SSH.</p>
+      <p>За события Docker отвечает модуль docker. Чтобы отключить чтение журналов контейнеров, снимите обе отметки «Журналы Docker» (docker_logs) и «VPN» (vpn).</p>
+      <p>Для службы systemd задана квота 10% одного ядра (CPUQuota=10%). После 64 МиБ начинается ограничение памяти (MemoryHigh=64M), предел — 96 МиБ (MemoryMax=96M).</p>
+      <p>Синхронизация pull работает вне службы с пониженным приоритетом. Она увеличивает nice до 10, если текущее значение ниже.</p>
+    </div>`);
+  }
+
   function renderInstallModal() {
     const m = modals.install;
     if (!m) return '';
@@ -2613,8 +4605,16 @@ export function mount(container, ctx) {
     return modalShell(`
       ${modalHeader(`${m.reinstall ? 'Переустановить' : 'Установить'} агента — ${m.name}`, 'Агент Сирены собирает аудит ноды и передаёт события в панель')}
       <div class="p-5 space-y-3" style="overflow-y:auto;">
-        <div class="text-xs text-muted">Модули сбора событий:</div>
+        <div class="flex flex-wrap gap-2" role="group" aria-label="Наборы модулей">
+          ${COLLECTOR_PROFILES.map(([id,name,keys])=>{
+            const active=MODULES.every(k=>(modState?.[k.key]!==false)===keys.includes(k.key));
+            return `<button type="button" data-im-preset="${id}" aria-pressed="${active}" class="${active ? BTN_PRIMARY:BTN}">${name}</button>`;
+          }).join('')}
+        </div>
+        <p class="text-xs text-muted">${m.reinstall?'При открытии выбраны сохранённые модули. ':''}Для небольшого VPS начните с базового набора. Он следит за входами, файлами и службами. Опрос процессов, сети и Docker включается отдельно.</p>
+        <div class="text-xs text-muted">Модули сбора событий</div>
         <div class="space-y-2">${checks}</div>
+        ${collectorHelp()}
         <div class="flex items-center gap-2 pt-1 flex-wrap">
           <button type="button" data-im-submit="${Number(m.serverId)}" class="${BTN_PRIMARY}" ${isBusy('install') ? 'disabled' : ''}>${m.reinstall ? 'Переустановить' : 'Установить'}</button>
           <button type="button" data-modal-close class="${BTN}">Отмена</button>
@@ -2815,22 +4815,325 @@ export function mount(container, ctx) {
     return '';
   }
 
+  // ---------- Хронология расследования ----------
+  function ruleEventIds(data) {
+    if (data.alert?.is_manual) return [];
+    const manual = new Set(list(data.events).filter(ev=>ev.link_source==='manual').map(ev=>num(ev.id)));
+    return list(data.evidence?.event_ids).map(Number).filter(id=>!manual.has(id));
+  }
+
+  function traceRows(m) {
+    const {events=[],evidence={},timeline=[]} = m.data;
+    const byId = new Map(events.map(ev=>[Number(ev.id),ev]));
+    const contributing = new Set(ruleEventIds(m.data));
+    const entries = timeline.length ? timeline : events.map(ev=>({...ev,kind:'event'}));
+    const rows = entries.map((row,index) => {
+      const ev = row.kind==='event' ? byId.get(Number(row.id)) || row : null;
+      const isReason = ev && contributing.has(Number(row.id));
+      const planned = ev?.origin==='panel';
+      const reason = ev?.context_note;
+      const tag = isReason ? 'Основание' : planned ? 'Панель' : reason ? 'Контекст' :
+        ({note:'Заметка',response:'Мера',audit:'Аудит',triage:'Диагностика'}[row.kind] || (ev?.link_source==='manual' ? 'Добавлено вручную' : 'Проверить'));
+      const time = m.order==='ingest' ? ev?.ingested_at || row.ingested_at || row.ts : ev?.ts || row.ts;
+      const type = isReason ? 'rule' : planned ? 'panel' : ev ? 'verify' : 'note';
+      return {row,ev,type,tag,time,id:row.kind+'-'+(row.id ?? index),isReason};
+    });
+    return rows.sort((a,b)=>(Date.parse(a.time)||0)-(Date.parse(b.time)||0) || num(a.row.id)-num(b.row.id));
+  }
+
+  function renderTrace(m) {
+    const a = m.data.alert;
+    const evidence = m.data.evidence;
+    const rows = traceRows(m);
+    const total = num(m.data.total_events,m.data.events?.length || 0);
+    const selected = rows.find(row=>row.id === m.traceId) || rows.find(row=>row.isReason) || rows[0];
+    const pageSize = 25;
+    const lastPage = Math.max(0,Math.floor((rows.length-1)/pageSize)*pageSize);
+    const page = Math.min(lastPage,m.tracePage ?? Math.max(0,Math.floor(rows.indexOf(selected)/pageSize)*pageSize));
+    const visible = rows.slice(page,page+pageSize);
+    const current = visible.includes(selected) ? selected : visible[0];
+    const group = svGroup(evidence?.group);
+    const why = evidence?.reason || a.description || (a.is_manual ? 'Дело создал аналитик.' : '');
+    const evidenceIds = ruleEventIds(m.data);
+    const facts = svFacts([
+      ['Правило',a.rule_id && [a.rule_id,evidence?.rule_version && 'v'+evidence.rule_version].filter(Boolean).join(' · '),true],
+      ['Группа',group],['Основания',evidenceIds.length ? evidenceIds.map(id=>'#'+num(id)).join(', ') : '',true],
+      ['Начало',evidence?.first_ts && utcStamp(evidence.first_ts),true],['Окончание',evidence?.last_ts && utcStamp(evidence.last_ts),true],
+    ]);
+    const explanation = `<div class="sv-stack sv-tight">
+      <div class="sv-wrap">${sevBadge(a.severity)} ${svOrigin(a)}
+        ${a.risk != null ? help('Риск · '+fmtNum(a.risk)) : ''}
+        ${a.mitre_technique ? pill(a.mitre_technique,'info') : ''}
+      </div>
+      ${why ? `<div><h3 class="sv-title">${a.is_manual?'Основание для расследования':'Почему сработало правило'}</h3>
+        <p class="mt-1 text-sm text-muted">${esc(why)}</p></div>` : ''}
+      ${facts ? disclosure(container,'evidence-'+num(a.id),'Условия и данные правила',facts) : ''}
+      ${evidence?.complete === false ? '<div class="sv-warning">Не все события правила доступны. Проверьте полноту источников.</div>' : ''}
+      ${total>list(m.data.events).length ? `<div class="sv-warning">В карточке ${fmtNum(m.data.events.length)} из ${fmtNum(total)} событий.
+        <button type="button" class="sv-link" data-alert-events="${num(a.id)}" data-linked="1">Открыть все события</button></div>` : ''}
+    </div>`;
+    const details = current ? traceDetail(current,m) : '';
+    const note = `<div class="sv-stack sv-tight">
+      <input data-cn="title" type="text" value="${esc(m.noteTitle || '')}" maxlength="140" placeholder="Заголовок заметки (необязательно)" class="${INPUT_CLS}" />
+      <textarea data-cn="content" rows="3" maxlength="8000" aria-label="Текст заметки" placeholder="Наблюдения, гипотеза, результаты проверки…" class="${INPUT_CLS}">${esc(m.noteContent || '')}</textarea>
+      <div class="sv-actions">
+        <button type="button" data-case-add-note="${num(a.id)}" class="${BTN_PRIMARY}" ${isBusy('case-note') ? 'disabled' : ''}>Добавить заметку</button>
+        ${isLinux(a) && isAdmin() ? `<button type="button" data-case-triage="${num(a.id)}" class="${BTN}" ${isBusy('case-triage') ? 'disabled' : ''}>${isBusy('case-triage') ? 'Сбор диагностики…' : 'Снять диагностику (Triage) с ноды'}</button>` : ''}
+      </div>
+    </div>`;
+    return `<div class="sv-stack">${explanation}
+      <div class="sv-between">
+        <h3 class="sv-title">Хронология <span class="sv-note sv-data">UTC</span></h3>
+        ${svTabs('case-order','Порядок событий',[['fact','По времени события'],['ingest','По времени приёма']],m.order)}
+      </div>
+      ${rows.length ? `<div>
+        <ol class="sv-trace sv-scroll" data-sv-scroll="trace" aria-label="Хронология дела">
+          ${visible.map(({row,ev,id,time,type,tag})=>`<li>
+            <button type="button" data-sv="case-trace" data-value="${esc(id)}" data-type="${type}" aria-pressed="${id===current?.id}">
+              <time title="${esc(utcStamp(time))}">${esc(utcStamp(time,'clock'))}</time>
+              <span class="sv-track" aria-hidden="true"><span class="sv-mark"></span></span>
+              <span><strong>${esc(row.title || ev?.event_type || 'Запись')}</strong>
+                <span class="sv-caption">${esc([utcStamp(time,'date'),row.server_name,ev?.username || row.actor,ev?.event_type].filter(Boolean).join(' · '))}</span>
+              </span>
+              <span class="sv-tag">${esc(tag)}</span><span class="sv-arrow" aria-hidden="true"></span>
+            </button></li>`).join('')}
+        </ol>
+        ${rows.length>pageSize ? svPager('case-trace-page',page,rows.length,pageSize) : ''}
+      </div>${details}` : empty('Хронология пуста.')}
+      ${disclosure(container,'case-note-'+num(a.id),isAdmin() && isLinux(a)?'Заметка и диагностика':'Добавить заметку аналитика',note)}
+    </div>`;
+  }
+
+  function traceDetail(entry,m) {
+    const {row,ev,isReason} = entry;
+    const note = ev?.context_note || '';
+    const start = ev?.ts || row.ts;
+    const end = ev?.end_ts;
+    const facts = svFacts([
+      ['Время события',utcStamp(start),true],['Последний повтор',end && end!==start && num(ev.count)>1 ? utcStamp(end) : null,true],
+      ['Время приёма',ev ? ev.ingested_at ? utcStamp(ev.ingested_at) : 'Нет данных' : '',true],
+      ['Количество',num(ev?.count)>1 ? fmtNum(ev.count) : null,true],
+      ['Событие',ev?.id ? '#'+ev.id : null,true],['Автор',row.actor],
+      ['Основание',isReason ? m.data.evidence?.reason : null],
+      ['Контекст',note],['Техника MITRE',ev?.mitre_technique,true],
+      ['Код страны',ev?.country],['ASN',ev?.asn,true],['Субъект',ev?.actor_key,true],['Объект',ev?.entity_id,true],
+    ]);
+    const summary = ev?.summary || row.summary;
+    const links = ev ? eventButtons(ev,m.id) : '';
+    return `<div class="sv-trace-detail sv-stack sv-tight" aria-live="polite">
+      <h3 class="sv-title">${esc(row.title || 'Сведения о событии')}</h3>
+      ${summary ? `<div class="sv-note" style="white-space:pre-wrap">${esc(summary)}</div>` : ''}
+      ${facts}
+      ${ev && !ev.ingested_at ? help('Коллектор не передал отдельную метку времени. При сортировке используется имеющаяся дата.') : ''}
+      ${links ? `<div class="sv-actions">${links}</div>` : ''}
+      ${ev ? svBtn('case-hunt','Найти события за ±1 час',ev.id,'sv-link') : ''}
+    </div>`;
+  }
+
+  function renderCaseRelations(m) {
+    const related = list(m.data.related_alerts);
+    return `<div class="sv-stack">
+      <div><h3 class="sv-title">Связанные инциденты</h3>
+        ${help('Связь объединяет контекст. Статусы, события и меры каждого инцидента сохраняются отдельно.')}</div>
+      ${related.length ? svCaseRows(related,true) : empty('Инциденты пока не связаны.')}
+      <div class="sv-wrap">
+        ${svField('case-relatedId','Номер инцидента',m.relatedId || '',null,'type="number" min="1" step="1"')}
+        <div style="align-self:end">${svBtn('case-link-related','Связать','',BTN_PRIMARY,isBusy('case-related'))}</div>
+      </div>
+      ${svBtn('case-related-load','Выбрать из недавних','','sv-link',isBusy('case-recent'))}
+      ${m.recent ? `<div class="sv-list sv-scroll">${m.recent.filter(a=>a.id!==m.id && !related.some(other=>other.id===a.id)).map(a=>
+        svBtn('case-link-related','#'+a.id+' · '+a.title,a.id,'sv-link',isBusy('case-related'))).join('') || empty('Нет других недавних инцидентов.')}</div>` : ''}
+    </div>`;
+  }
+
+  function caseMarkdown(data) {
+    // Заголовки и журналы могут содержать разметку. В отчёте это обычный текст.
+    const plain = value => String(value ?? '')
+      .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+      .replace(/[\\`*_[\]~|#]/g,'\\$&').replace(/\r?\n/g,'\n  ');
+    const a = data.alert;
+    const evidence = data.evidence || {};
+    const events = list(data.events);
+    const total = num(data.total_events,events.length);
+    const ids = new Set(ruleEventIds(data));
+    const title = `# Дело #${num(a.id)} · ${plain(a.title)}`;
+    const status = ALERT_STATUS_LABEL[a.status] || a.status;
+    const severity = SEV_LABEL[a.severity] || a.severity;
+    const lines = [
+      title,'',`${plain(status)} · ${plain(severity)} · ${plain(a.server_name || nodeName(a.server_id))}`,
+      '',`Карточка на ${utcStamp(Date.now())}. Загружено событий ${events.length} из ${total}.`,
+    ];
+    if (total>events.length || evidence.complete===false) {
+      lines.push('','**История в отчёте неполная.** Сверьте события с исходными журналами.');
+    }
+    const add = (heading,body) => {
+      if (body) lines.push('','## '+heading,'',body);
+    };
+    add('Основание',[
+      !a.is_manual && a.rule_id ? plain(a.rule_id)+(evidence.rule_version?' · v'+num(evidence.rule_version):'') : '',
+      plain(evidence.reason || a.description),plain(svGroup(evidence.group)),
+      ids.size ? 'События правила · '+[...ids].map(id=>'#'+id).join(', ') : '',
+    ].filter(Boolean).join('\n\n'));
+    add('Гипотеза',plain(a.hypothesis));
+    add('Выводы',plain(a.resolution_note));
+    add('Связанные дела',list(data.related_alerts).map(row=>`- #${num(row.id)} · ${plain(row.title)}`).join('\n'));
+    add('Связанные события',events.toSorted((x,y)=>Date.parse(x.ts)-Date.parse(y.ts)).map(ev=>{
+      const source = ids.has(num(ev.id)) ? 'основание' : ev.link_source==='manual' ? 'добавлено вручную' : 'контекст';
+      const meta = [ev.server_name,ev.src_ip,ev.username,ev.process_name,ev.file_path].filter(Boolean).map(plain);
+      return [
+        `- #${num(ev.id)} · ${utcStamp(ev.ts)} · ${source} · ${plain(ev.title || ev.event_type)}`,
+        ev.ingested_at ? 'Принято '+utcStamp(ev.ingested_at) : '',
+        meta.join(' · '),plain(ev.summary),plain(ev.context_note),
+      ].filter(Boolean).join('  \n  ');
+    }).join('\n'));
+    add('Заметки и диагностика',list(data.notes).map(n=>
+      `### ${plain(n.title || 'Заметка')} · ${plain(n.actor)} · ${utcStamp(n.created_at)}\n\n${plain(n.content)}`).join('\n\n'));
+    add('Принятые меры',list(data.responses).map(row=>
+      `- ${utcStamp(row.created_at)} · ${plain(row.actor)} · ${plain(row.action)}`).join('\n'));
+    return lines.join('\n')+'\n';
+  }
+
+  function renderCaseExport(m) {
+    const id = m.id;
+    return `<div class="sv-stack">
+      <div><h3 class="sv-title">Переносимое дело .sirena</h3>
+        ${help('Полная выгрузка связанных событий из базы, заметок, хронологии и сведений о срабатывании. Чувствительные поля скрываются.')}</div>
+      <div class="sv-wrap">
+        ${svBtn('case-package',isBusy('package')?'Подготовка…':'Скачать .sirena',id,BTN_PRIMARY,isBusy('package'))}
+        ${isAdmin() ? svBtn('sources','Открыть архив','package') : ''}
+      </div>
+      ${help('Для просмотра без подключения к панели откройте файл из папки с автономным инструментом командой')}
+      <code class="sv-snippet">node standalone.mjs open case.sirena</code>
+      <hr class="sv-divider">
+      <div><h3 class="sv-title">Отчёт по карточке</h3>
+        ${help('В отчёт входят только загруженные в карточку данные. Событий '+fmtNum(list(m.data.events).length)+' из '+fmtNum(m.data.total_events ?? list(m.data.events).length)+'.')}</div>
+      <div class="sv-wrap">
+        <button type="button" data-case-export="${id}" data-case-export-fmt="md" class="${BTN}">${icon('download','h-4 w-4')}Отчёт MD</button>
+        <button type="button" data-case-export="${id}" data-case-export-fmt="json" class="${BTN}">JSON</button>
+      </div>
+    </div>`;
+  }
+
+  async function caseAction(action,value) {
+    if (action === 'case-choose') {
+      const ev = modals.event;
+      if (!ev || !isEvidence(ev) || !ev.id) return;
+      modals.linkToCase = {loading:true,items:[]};
+      render();
+      try {
+        const res = await apiFetch(ctx,'/alerts?limit=50');
+        if (modals.event===ev && modals.linkToCase) modals.linkToCase.items = list(res.alerts);
+      } finally {
+        if (modals.event===ev && modals.linkToCase) {modals.linkToCase.loading = false; render();}
+      }
+      return;
+    }
+    if (action === 'case-attach') {
+      const ev = modals.event;
+      if (!ev || !isEvidence(ev) || !ev.id || !modals.linkToCase) return;
+      const id = num(value || container.querySelector('[data-case-number]')?.value);
+      if (!Number.isInteger(id) || id<1) return toast('Укажите номер дела.','error');
+      await withBusy('case-attach',async()=>{
+        const res = await apiPost(ctx,'/alerts/'+id+'/events',{event_ids:[ev.id]});
+        toast(res.linked ? 'Событие привязано' : 'Связь уже существует',res.linked?'success':'info');
+        if (!disposed && modals.event===ev) await openCaseDetail(id);
+      });
+      return;
+    }
+    const m = modals.caseDetail;
+    if (!m?.data) return;
+    if (action === 'case-order' || action === 'case-trace' || action === 'case-trace-page') {
+      if (action==='case-order') {
+        m.traceId ||= traceRows(m).find(row=>row.isReason)?.id || traceRows(m)[0]?.id;
+        m.order = value;
+        m.tracePage = null;
+      } else if (action==='case-trace') m.traceId = value;
+      else {
+        m.tracePage = num(value);
+        m.traceId = traceRows(m)[m.tracePage]?.id;
+      }
+      render();
+      const trace = container.querySelector('[data-sv-scroll="trace"]');
+      const current = trace?.querySelector('[aria-pressed=true]');
+      if (current && action !== 'case-trace') {
+        trace.scrollTop = current.offsetTop - trace.offsetTop - trace.clientHeight/2;
+      }
+      return;
+    }
+    if (action === 'case-hunt') {
+      const ev = list(m.data.events).find(row=>num(row.id)===num(value));
+      const time = Date.parse(ev?.ts || m.data.alert.last_seen_at);
+      if (!ev || !Number.isFinite(time)) return toast('Время события недоступно.','error');
+      openHunt(ev.server_id ? 'host = '+num(ev.server_id) : '',
+        {from:new Date(time-3600000).toISOString(),to:new Date(time+3600000).toISOString()},m.id);
+      return;
+    }
+    if (action === 'case-related-load') {
+      await withBusy('case-recent',async()=>{
+        const res = await apiFetch(ctx,'/alerts?limit=50');
+        if (modals.caseDetail === m) m.recent = list(res.alerts);
+      });
+      return;
+    }
+    if (action === 'case-link-related' || action === 'case-unlink-related') {
+      const id = num(value || m.relatedId);
+      const unlink = action === 'case-unlink-related';
+      if (!Number.isInteger(id) || id < 1 || id===m.id) return toast('Укажите номер другого инцидента.','error');
+      if (unlink && !await ctx.confirm?.({title:'Отвязать инцидент?',message:'Дела #'+m.id+' и #'+id+' останутся в списке.',confirmLabel:'Отвязать'})) return;
+      await withBusy('case-related',async()=>{
+        const data = await apiPost(ctx,`/alerts/${m.id}/related`,{alert_id:id,...(unlink?{unlink:true}:{})});
+        if (modals.caseDetail===m) { m.data=data; m.relatedId=''; }
+        toast(unlink?'Связь снята':'Инциденты связаны','success');
+      });
+      return;
+    }
+    if (action === 'case-package') {
+      await withBusy('package',async()=>{
+        const data = await apiPost(ctx,`/alerts/${m.id}/package`,{redact:true});
+        if (disposed) return;
+        downloadBinary(data.data,`sirena-case-${m.id}.sirena`);
+        toast('Выгружено событий · '+fmtNum(data.events),'success');
+      });
+    }
+  }
+
+  function renderEventCaseLinks(ev) {
+    if (!isEvidence(ev) || !ev.id) return '';
+    const choice = modals.linkToCase;
+    const caseId = hunt.caseId || eventsState.filter.alert_id || entity.caseId;
+    const links = list(ev.alert_ids).map(id => `<button class="sv-quick" type="button" data-open-case="${num(id)}">Дело #${num(id)}</button>`).join('');
+    return `<div class="sv-stack sv-tight">
+      <div class="sv-actions">${eventButtons(ev,caseId)}${links}</div>
+      <div class="sv-wrap">
+        ${svBtn('case-choose','Добавить в дело',ev.id,BTN_PRIMARY,choice?.loading)}
+        ${isLinux(ev)?`<button type="button" data-ev-to-case="${num(ev.id)}" class="${BTN}">Новое расследование</button>`:''}
+      </div>
+      ${choice ? `<div class="sv-panel sv-stack sv-tight">
+        <div class="sv-wrap">
+          <label class="sv-label">Номер дела<input type="number" min="1" data-case-number class="${INPUT_CLS}" value="${caseId?num(caseId):''}"/></label>
+          <div style="align-self:end">${svBtn('case-attach','Привязать','',BTN_PRIMARY,isBusy('case-attach'))}</div>
+        </div>
+        <div class="sv-list sv-scroll">${choice.loading ? help('Загрузка…') : choice.items.filter(a=>!list(ev.alert_ids).includes(a.id)).map(a=>
+          svBtn('case-attach','#'+a.id+' · '+a.title,a.id,'sv-link',isBusy('case-attach'))).join('') || help('Нет доступных дел в последней выборке.')}</div>
+      </div>` : ''}
+    </div>`;
+  }
+
   function renderCaseDetailModal() {
     const m = modals.caseDetail;
     if (!m) return '';
     if (m.loading || !m.data) {
       return modalShell(`${modalHeader(`Расследование #${m.id}`, 'Загрузка карточки…')}<div class="p-6 text-sm text-muted">Загрузка данных инцидента…</div>`, { maxWidth: '58rem' });
     }
-    const a = m.data.alert;
-    const iocs = m.data.iocs || { ips: [], nodes: [], users: [], processes: [], files: [] };
+    const a = {...m.data.alert,...m.draft};
+    const iocs = { ips: [], nodes: [], users: [], processes: [], files: [], ...m.data.iocs };
     const linked = Array.isArray(m.data.events) ? m.data.events : [];
-    const notes = Array.isArray(m.data.notes) ? m.data.notes : [];
-    const timeline = Array.isArray(m.data.timeline) ? m.data.timeline : [];
-    const suggested = Array.isArray(m.data.suggested_events) ? m.data.suggested_events : [];
+    const timeline = list(m.data.timeline);
+    const suggested = list(m.data.suggested_events).filter(isEvidence);
 
     const tabBtn = (id, label) => {
       const act = m.tab === id;
-      return `<button type="button" data-case-tab="${id}" class="min-h-10 rounded-lg px-3 text-xs btn-press ${act ? 'bg-brand text-on-accent font-bold' : 'border border-line bg-soft text-muted'}">${esc(label)}</button>`;
+      return `<button type="button" data-case-tab="${id}" aria-pressed="${act}" class="min-h-10 rounded-lg px-3 text-xs btn-press ${act ? 'bg-brand text-on-accent font-bold' : 'border border-line bg-soft text-muted'}">${esc(label)}</button>`;
     };
 
     const statusOptions = Object.keys(ALERT_STATUS_LABEL).map((s) => `<option value="${s}" ${a.status === s ? 'selected' : ''}>${esc(ALERT_STATUS_LABEL[s])}</option>`).join('');
@@ -2838,39 +5141,11 @@ export function mount(container, ctx) {
 
     let tabBody = '';
     if (m.tab === 'timeline') {
-      tabBody = `<div class="space-y-3">
-        ${ctx.readOnly ? '' : `<div class="bg-paper border border-line rounded-xl p-3 space-y-2">
-          <div class="text-xs font-medium text-muted">Добавить заметку аналитика</div>
-          <input data-cn="title" type="text" placeholder="Заголовок заметки (необязательно)" class="${INPUT_CLS}" />
-          <textarea data-cn="content" rows="2" placeholder="Наблюдения, гипотеза, результаты проверки…" class="${INPUT_CLS}"></textarea>
-          <div class="flex items-center gap-2 flex-wrap">
-            <button type="button" data-case-add-note="${Number(a.id)}" class="${BTN_PRIMARY}" ${isBusy('case-note') ? 'disabled' : ''}>Добавить заметку</button>
-            <button type="button" data-case-triage="${Number(a.id)}" class="${BTN}" ${isBusy('case-triage') ? 'disabled' : ''}>${isBusy('case-triage') ? 'Сбор Triage…' : 'Снять диагностику (Triage) с ноды'}</button>
-          </div>
-        </div>`}
-        ${timeline.length === 0 ? '<div class="text-xs text-faint py-4 text-center">Хронология пуста</div>' : `<div class="space-y-2">${timeline.slice(0, 80).map((it) => {
-          const badge = it.kind === 'event' ? sevBadge(it.severity)
-            : it.kind === 'triage' ? '<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs bg-warn-soft text-warn">Triage</span>'
-            : it.kind === 'note' ? '<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs bg-info-soft text-info">Заметка</span>'
-            : it.kind === 'response' ? '<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs bg-ok-soft text-ok">Мера</span>'
-            : '<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs bg-soft text-muted">Аудит</span>';
-          const isLong = it.kind === 'triage' || String(it.summary || '').includes('\n');
-          return `<div class="bg-paper border border-line rounded-xl p-3">
-            <div class="flex items-center justify-between gap-2 flex-wrap">
-              <div class="flex items-center gap-2 flex-wrap">
-                ${badge}
-                <span class="text-xs font-semibold text-ink">${esc(it.title || '')}</span>
-                ${it.actor ? `<span class="text-xs text-faint">· ${esc(it.actor)}</span>` : ''}
-                ${it.server_name ? `<span class="text-xs text-faint">· ${esc(it.server_name)}</span>` : ''}
-              </div>
-              <span class="font-mono text-xs text-faint tabular-nums">${fmtTimeShort(it.ts)}</span>
-            </div>
-            ${it.summary ? (isLong
-              ? `<pre class="mt-2 font-mono text-xs text-muted bg-card border border-line rounded-lg p-2.5 overflow-x-auto" style="white-space:pre-wrap;max-height:14rem;overflow:auto;">${esc(it.summary)}</pre>`
-              : `<div class="mt-1 text-xs text-muted break-words">${esc(it.summary)}</div>`) : ''}
-          </div>`;
-        }).join('')}</div>`}
-      </div>`;
+      tabBody = renderTrace(m);
+    } else if (m.tab === 'related') {
+      tabBody = renderCaseRelations(m);
+    } else if (m.tab === 'export') {
+      tabBody = renderCaseExport(m);
     } else if (m.tab === 'events') {
       const renderEventPickRow = (ev, checked) => `<label class="flex items-start gap-2 bg-paper border border-line rounded-xl p-2.5 cursor-pointer">
         <input type="checkbox" data-case-pick-ev="${Number(ev.id)}" ${checked ? 'checked' : ''} class="mt-1 w-4 h-4 shrink-0" />
@@ -2892,9 +5167,9 @@ export function mount(container, ctx) {
         <div class="space-y-2">
           <div class="flex items-center justify-between gap-2 flex-wrap">
             <div class="text-xs font-semibold text-ink">Привязанные события (${fmtNum(linked.length)}) · тег <span class="font-mono text-info">#${Number(a.id)}</span></div>
-            <button type="button" data-alert-events="${Number(a.id)}" class="${BTN}">${icon('eye', 'h-4 w-4')}Открыть в ленте</button>
+            <button type="button" data-alert-events="${Number(a.id)}" data-linked="1" class="${BTN}">${icon('eye', 'h-4 w-4')}Открыть в ленте</button>
           </div>
-          ${linked.length === 0 ? '<div class="text-xs text-faint">Событий пока нет</div>' : `<div class="space-y-1.5">${linked.map((ev) => `<div class="bg-paper border border-line rounded-xl p-2.5 flex items-center justify-between gap-2 flex-wrap">
+          ${linked.length === 0 ? '<div class="text-xs text-faint">Событий пока нет</div>' : `<div class="space-y-1.5 sv-scroll" data-sv-scroll="case-events">${linked.map((ev) => `<div class="bg-paper border border-line rounded-xl p-2.5 flex items-center justify-between gap-2 flex-wrap">
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2 flex-wrap">
                 ${sevBadge(ev.severity)}
@@ -2910,6 +5185,8 @@ export function mount(container, ctx) {
         </div>
         ${ctx.readOnly ? '' : `<div class="border-t border-line pt-3 space-y-2">
           <div class="text-xs font-semibold text-ink">Добавить связанные события в карточку</div>
+          ${isAdmin() ? '' : help('Поиск оператора ограничен часом до и после события.')}
+          ${m.searchDone && m.searchTruncated ? help('Проверены 50 последних совпадений. Уточните фильтр или используйте Охоту.') : ''}
           <div class="flex items-center gap-2 flex-wrap">
             <input data-case-ev-search type="text" value="${esc(m.searchQ)}" placeholder="Текст, IP, процесс, пользователь, #инцидент…" class="${INPUT_CLS} flex-1 min-w-44" />
             <select data-case-ev-cat class="${INPUT_CLS}" style="width:auto;min-width:10rem;">${caseCatOptions}</select>
@@ -2931,7 +5208,7 @@ export function mount(container, ctx) {
             <div class="text-xs font-semibold text-ink">IP-адреса (${fmtNum(iocs.ips.length)})</div>
             ${iocs.ips.length === 0 ? '<div class="text-xs text-faint">—</div>' : iocs.ips.map((x) => `<div class="flex items-center justify-between gap-2 flex-wrap">
               <button type="button" data-pivot-ip="${esc(x.ip)}" class="font-mono text-xs text-info btn-press">${esc(x.ip)}</button>
-              ${ctx.readOnly ? '' : `<div class="flex items-center gap-1">
+              ${!isAdmin() || !isLinux(a) ? '' : `<div class="flex items-center gap-1">
                 ${x.blocked_on_node ? '<span class="text-xs text-bad">заблокирован</span>' : `<button type="button" data-block-ip="${esc(x.ip)}" data-block-server="${Number(a.server_id)}" class="${BTN_BAD}">Бан</button>`}
                 <button type="button" data-global-ban-ip="${esc(x.ip)}" class="${BTN_BAD}">Глобально</button>
               </div>`}
@@ -2939,40 +5216,38 @@ export function mount(container, ctx) {
           </div>
           <div class="bg-paper border border-line rounded-xl p-3 space-y-1.5 text-xs">
             <div class="font-semibold text-ink">Ноды, пользователи и процессы</div>
-            <div class="text-faint">Ноды: <span class="text-ink">${esc(iocs.nodes.map((n) => n.name).join(', ') || '—')}</span></div>
-            <div class="text-faint">Пользователи: <span class="font-mono text-ink">${esc(iocs.users.join(', ') || '—')}</span></div>
-            <div class="text-faint">Процессы: <span class="font-mono text-ink">${esc(iocs.processes.join(', ') || '—')}</span></div>
-            <div class="text-faint">Файлы: <span class="font-mono text-ink break-all">${esc(iocs.files.slice(0, 8).join(', ') || '—')}</span></div>
+            <div class="sv-wrap">
+              ${iocs.nodes.map(n => entityButton('host',n.server_id,n.name,a.id)).join('')}
+              ${iocs.users.map(user=>entityButton('user',user,'',a.id)).join('')}
+              ${iocs.processes.map(process=>entityButton('process',process,'',a.id)).join('')}
+              ${iocs.files.map(file=>entityButton('file',file,'',a.id)).join('')}
+            </div>
           </div>
         </div>
-        ${ctx.readOnly ? '' : `<div class="bg-paper border border-line rounded-xl p-3 space-y-2">
+        ${ctx.readOnly ? '' : `<fieldset class="bg-paper border border-line rounded-xl p-3 space-y-2" ${isBusy('case-save')?'disabled':''}>
           <div class="text-xs font-semibold text-ink">Редактирование карточки расследования</div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <label class="space-y-1 block"><span class="text-xs text-faint">Заголовок</span><input data-ce="title" type="text" value="${esc(a.title || '')}" class="${INPUT_CLS}" /></label>
-            <label class="space-y-1 block"><span class="text-xs text-faint">Теги (через запятую)</span><input data-ce="tags" type="text" value="${esc((a.tags || []).join(', '))}" placeholder="ssh, lateral, verified" class="${INPUT_CLS}" /></label>
+            <label class="space-y-1 block"><span class="text-xs text-faint">Заголовок</span><input data-ce="title" type="text" maxlength="200" value="${esc(a.title || '')}" class="${INPUT_CLS}" /></label>
+            <label class="space-y-1 block"><span class="text-xs text-faint">Теги (через запятую)</span><input data-ce="tags" type="text" value="${esc(m.draft.tagsText ?? (a.tags || []).join(', '))}" placeholder="ssh, lateral, verified" class="${INPUT_CLS}" /></label>
             <label class="space-y-1 block"><span class="text-xs text-faint">Статус</span><select data-ce="status" class="${INPUT_CLS}">${statusOptions}</select></label>
             <label class="space-y-1 block"><span class="text-xs text-faint">Критичность</span><select data-ce="severity" class="${INPUT_CLS}">${sevOptions}</select></label>
           </div>
-          <label class="space-y-1 block"><span class="text-xs text-faint">Гипотеза расследования</span><textarea data-ce="hypothesis" rows="2" class="${INPUT_CLS}">${esc(a.hypothesis || '')}</textarea></label>
-          <label class="space-y-1 block"><span class="text-xs text-faint">Итог / выводы</span><textarea data-ce="resolution_note" rows="2" class="${INPUT_CLS}">${esc(a.resolution_note || '')}</textarea></label>
+          <label class="space-y-1 block"><span class="text-xs text-faint">Гипотеза расследования</span><textarea data-ce="hypothesis" rows="2" maxlength="2000" class="${INPUT_CLS}">${esc(a.hypothesis || '')}</textarea></label>
+          <label class="space-y-1 block"><span class="text-xs text-faint">Итог / выводы</span><textarea data-ce="resolution_note" rows="2" maxlength="2000" class="${INPUT_CLS}">${esc(a.resolution_note || '')}</textarea></label>
           <button type="button" data-case-save="${Number(a.id)}" class="${BTN_PRIMARY}" ${isBusy('case-save') ? 'disabled' : ''}>Сохранить карточку</button>
-        </div>`}
+        </fieldset>`}
       </div>`;
     }
 
     return modalShell(`
-      ${modalHeader(`Инцидент #${a.id}: ${a.title}`, `${a.server_name || nodeName(a.server_id)} · ${ALERT_STATUS_LABEL[a.status] || a.status} · ${fmtTimeShort(a.first_seen_at)}`)}
-      <div class="p-5 space-y-4" style="overflow-y:auto;">
-        <div class="flex items-center justify-between gap-2 flex-wrap">
-          <div class="flex items-center gap-2 flex-wrap">
-            ${tabBtn('timeline', `Хронология (${fmtNum(timeline.length)})`)}
-            ${tabBtn('events', `События (${fmtNum(linked.length)})`)}
-            ${tabBtn('iocs', `Карточка и IOC (${fmtNum(iocs.ips.length)})`)}
-          </div>
-          <div class="flex items-center gap-2 flex-wrap">
-            <button type="button" data-case-export="${Number(a.id)}" data-case-export-fmt="md" class="${BTN}">${icon('download', 'h-4 w-4')}Отчёт MD</button>
-            <button type="button" data-case-export="${Number(a.id)}" data-case-export-fmt="json" class="${BTN}">JSON</button>
-          </div>
+      ${modalHeader(`Дело #${a.id} · ${m.data.alert.title}`, `${a.server_name || nodeName(a.server_id)} · ${ALERT_STATUS_LABEL[m.data.alert.status] || m.data.alert.status} · ${fmtTimeShort(a.first_seen_at)}`)}
+      <div class="p-5 space-y-4 sv-area" style="overflow-y:auto;">
+        <div class="sv-wrap">
+          ${tabBtn('timeline', `Хронология (${fmtNum(timeline.length)})`)}
+          ${tabBtn('events', `События (${fmtNum(m.data.total_events ?? linked.length)})`)}
+          ${tabBtn('related', `Связи (${fmtNum(list(m.data.related_alerts).length)})`)}
+          ${tabBtn('iocs', 'Карточка и IOC')}
+          ${tabBtn('export', 'Выгрузить')}
         </div>
         ${tabBody}
       </div>
@@ -2987,7 +5262,7 @@ export function mount(container, ctx) {
     return modalShell(`
       ${modalHeader('Новое расследование', 'Ручное создание карточки инцидента в Сирене')}
       <div class="p-5 space-y-3" style="overflow-y:auto;">
-        <label class="space-y-1 block"><span class="text-xs text-muted">Заголовок *</span><input data-nc="title" type="text" value="${esc(m.title || '')}" placeholder="Например: Подозрительный порт 4444 на ноде" class="${INPUT_CLS}" /></label>
+        <label class="space-y-1 block"><span class="text-xs text-muted">Заголовок *</span><input data-nc="title" type="text" maxlength="200" value="${esc(m.title || '')}" placeholder="Например: Подозрительный порт 4444 на ноде" class="${INPUT_CLS}" /></label>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label class="space-y-1 block"><span class="text-xs text-muted">Нода *</span><select data-nc="server_id" class="${INPUT_CLS}">${nodeOptions}</select></label>
           <label class="space-y-1 block"><span class="text-xs text-muted">Критичность</span><select data-nc="severity" class="${INPUT_CLS}">${sevOptions}</select></label>
@@ -2996,8 +5271,8 @@ export function mount(container, ctx) {
           <label class="space-y-1 block"><span class="text-xs text-muted">IP-адрес (необязательно)</span><input data-nc="src_ip" type="text" value="${esc(m.src_ip || '')}" placeholder="203.0.113.10" class="${INPUT_CLS} font-mono" /></label>
           <label class="space-y-1 block"><span class="text-xs text-muted">Теги (через запятую)</span><input data-nc="tags" type="text" value="${esc(m.tags || '')}" placeholder="ports, triage" class="${INPUT_CLS}" /></label>
         </div>
-        <label class="space-y-1 block"><span class="text-xs text-muted">Описание</span><textarea data-nc="description" rows="2" class="${INPUT_CLS}">${esc(m.description || '')}</textarea></label>
-        <label class="space-y-1 block"><span class="text-xs text-muted">Начальная гипотеза</span><textarea data-nc="hypothesis" rows="2" class="${INPUT_CLS}">${esc(m.hypothesis || '')}</textarea></label>
+        <label class="space-y-1 block"><span class="text-xs text-muted">Описание</span><textarea data-nc="description" rows="2" maxlength="2000" class="${INPUT_CLS}">${esc(m.description || '')}</textarea></label>
+        <label class="space-y-1 block"><span class="text-xs text-muted">Начальная гипотеза</span><textarea data-nc="hypothesis" rows="2" maxlength="2000" class="${INPUT_CLS}">${esc(m.hypothesis || '')}</textarea></label>
         <div class="flex items-center justify-end gap-2 pt-2 border-t border-line">
           <button type="button" data-close-modal class="${BTN}">Отмена</button>
           <button type="button" data-create-case-submit class="${BTN_PRIMARY}" ${isBusy('create-case') ? 'disabled' : ''}>Создать расследование</button>
@@ -3167,8 +5442,11 @@ export function mount(container, ctx) {
     const active = document.activeElement;
     if (!active || !container.contains(active)) return null;
     const key = active.dataset?.f;
+    if (active.dataset?.svField && /^[a-z0-9_-]+$/i.test(active.dataset.svField)) {
+      return {selector:`[data-sv-field="${active.dataset.svField}"]`, selectionStart:active.selectionStart ?? null, selectionEnd:active.selectionEnd ?? null};
+    }
     const blockFilter = active.dataset?.blockSearch !== undefined;
-    if (!blockFilter && !['server_id', 'category', 'severity', 'src_ip', 'username', 'q'].includes(key)) return null;
+    if (!blockFilter && !['server_id', 'category', 'severity', 'src_ip', 'username', 'q', 'from', 'to'].includes(key)) return null;
     return {
       selector: blockFilter ? '[data-block-search]' : `[data-f="${key}"]`,
       value: active.value,
@@ -3195,32 +5473,70 @@ export function mount(container, ctx) {
     const focusedFilter = captureFocusedFilterInput();
     const timeline = section === 'security' ? container.querySelector('[data-timeline] ol') : null;
     const timelineOffset = timeline?.scrollTop || 0;
-    const body = section === 'overview' ? renderOverview()
+    const body = !canRead() ? '' : section === 'overview' ? renderOverview()
       : section === 'security' ? renderSecurity()
-      : section === 'events' ? renderEvents()
+      : section === 'events' ? renderEventWorkspace()
+      : section === 'entities' ? renderEntities()
+      : section === 'rules' ? renderDetection()
+      : section === 'sources' ? renderSources()
       : section === 'alerts' ? renderAlerts()
       : section === 'ports' ? renderPorts()
       : section === 'analytics' ? renderAnalytics()
       : section === 'nodes' ? renderNodes()
       : renderResponse();
-    container.innerHTML = `<div class="space-y-4">
-      ${renderTopbar()}
-      ${body}
-    </div>${renderModals()}`;
+    const previousDialog = container.querySelector('[role="dialog"]');
+    const scroll = [...(container.querySelectorAll?.('[data-sv-scroll]') || [])].map(el=>[el.dataset.svScroll,el.scrollTop]);
+    const dialogTop = previousDialog?.lastElementChild?.scrollTop || 0;
+    const active = document.activeElement;
+    const focused = container.contains(active) && active?.matches?.('button,[role=button]')
+      ? Object.entries(active.dataset) : null;
+    const sidebar = !sessionRole ? (loadError ? errorNotice(loadError) + `<button type="button" class="${BTN}" data-refresh>Повторить</button>` : help('Загрузка…'))
+      : `<div class="sv-panel sv-stack"><h2 class="sv-title">Раздел доступен администратору</h2>
+          ${sessionRole === 'operator' ? '<div><button type="button" class="'+BTN_PRIMARY+'" data-nav="alerts">К инцидентам</button></div>' : ''}</div>`;
+    container.innerHTML = `<div class="sirena-v2"><style>${STUDIO_CSS}</style>
+      <div class="sv-area sv-stack" data-sv-section="${section}"${hasOpenModal()?' inert':''}>${canRead() ? `
+        ${renderTopbar()}
+        ${['entities','rules','sources'].includes(section) || (section==='events' && eventView==='hunt') || (overview && section==='overview') ? errorNotice(loadError) : ''}
+        ${body}` : sidebar}
+      </div>${canRead() ? renderModals() : ''}
+    </div>`;
+    const dialog = container.querySelector('[role="dialog"]');
+    if (dialog && previousDialog && dialogTop && dialog.lastElementChild) dialog.lastElementChild.scrollTop = dialogTop;
+    for (const [key,top] of scroll) {
+      const current = container.querySelector(`[data-sv-scroll="${key}"]`);
+      if (current && top) current.scrollTop = top;
+    }
+    const control = (scope,keys) => keys?.length && [...(scope.querySelectorAll?.('button,[role=button]') || [])]
+      .find(el=>!el.disabled && keys.every(([key,value])=>el.dataset[key]===value));
+    const close = dialog?.querySelector('[data-modal-close]');
+    if (dialog && !previousDialog) {
+      modalOpener = focused;
+      close?.focus?.({preventScroll:true});
+    } else if (previousDialog && !dialog) {
+      control(container,modalOpener)?.focus?.({preventScroll:true});
+      modalOpener = null;
+    } else if (focused && !focusedFilter) {
+      (control(dialog || container,focused) || close)?.focus?.({preventScroll:true});
+    }
     if (timelineOffset) {
       const current = container.querySelector('[data-timeline] ol');
       if (current && current.dataset.range === timeline.dataset.range) current.scrollTop = timelineOffset;
     }
-    restoreFocusedFilterInput(focusedFilter);
+    if (!!dialog===!!previousDialog) restoreFocusedFilterInput(focusedFilter);
   }
 
   // ---------- Действия ----------
 
   function readFilterInputs() {
     const f = eventsState.filter;
-    for (const key of ['server_id', 'category', 'severity', 'src_ip', 'username', 'q']) {
+    for (const key of ['server_id', 'category', 'severity', 'src_ip', 'username', 'q', 'from', 'to']) {
       const el = container.querySelector(`[data-f="${key}"]`);
-      if (el) f[key] = String(el.value || '').trim();
+      if (!el) continue;
+      if (key === 'from' || key === 'to') {
+        if (el.value || el.type==='datetime-local') {
+          if (!f[key] || utcStamp(f[key],'field')!==el.value) f[key] = utcInput(el.value);
+        }
+      } else f[key] = String(el.value || '').trim();
     }
   }
 
@@ -3332,7 +5648,8 @@ export function mount(container, ctx) {
       } else {
         downloadBlob(`sirena-events-${stamp}.json`, JSON.stringify(rows, null, 2), 'application/json');
       }
-      toast(`Экспортировано событий: ${rows.length}`, 'success');
+      const limited = num(data.total)>rows.length;
+      toast(`Экспортировано событий: ${rows.length}${limited?' из '+fmtNum(data.total)+'. Уточните период для полной выборки.':''}`, limited?'warning':'success');
     });
   }
 
@@ -3342,7 +5659,7 @@ export function mount(container, ctx) {
     '[data-priority]', '[data-report-print]', '[data-audit-save]', '[data-security-page]', '[data-security-kind]', '[data-security-report]', '[data-security-node]', '[data-report-save]', '[data-report-stop]',
   ].join(",");
   const CLICKABLE_SELECTOR = [
-    '[data-nav]', '[data-refresh]', '[data-toggle-autorefresh]',
+    '[data-nav]', '[data-refresh]', '[data-toggle-autorefresh]', '[data-sv]',
     '[data-events-prev]', '[data-events-next]', '[data-events-reset]', '[data-events-clear-alert]',
     '[data-export]', '[data-event-open]', '[data-filter-ip]', '[data-filter-category]',
     '[data-alert-status]', '[data-alert-ack]', '[data-alert-resolve]', '[data-alert-reopen]', '[data-alert-exclude]',
@@ -3376,6 +5693,11 @@ export function mount(container, ctx) {
     const el = event.target.closest(SECURITY_SELECTOR) || event.target.closest(CLICKABLE_SELECTOR);
     if (!el || !container.contains(el)) return;
     const d = el.dataset;
+    if (d.sv) {
+      event.stopPropagation?.();
+      await onStudioAction(d,el);
+      return;
+    }
 
     if (d.winAction || d.nodeProtect) {
       if (ctx.readOnly) return;
@@ -3464,6 +5786,7 @@ export function mount(container, ctx) {
       return;
     }
     if (d.analyticsDays) {
+      if (analyticsState.fetching) return;
       const nextDays = num(d.analyticsDays);
       if (![1, 7, 30].includes(nextDays)) return;
       if (nextDays !== analyticsState.days) {
@@ -3474,13 +5797,14 @@ export function mount(container, ctx) {
         analyticsState.data = null;
         analyticsState.loaded = false;
         analyticsState.error = '';
-        void loadSection();
+        if (section==='overview') void overviewAnalysis();
+        else void loadSection();
       }
       return;
     }
     if (d.analyticsSource) {
       event.stopPropagation();
-      openEventsWithFilter({ src_ip: d.analyticsSource });
+      openEventsWithFilter({ src_ip: d.analyticsSource }, true);
       return;
     }
 
@@ -3652,6 +5976,7 @@ export function mount(container, ctx) {
       openEventsWithFilter({
         alert_id: String(aid),
         alert_label: label,
+        linked: d.linked || '',
       });
       return;
     }
@@ -3741,9 +6066,14 @@ export function mount(container, ctx) {
         serverId: Number(d.nodeInstall),
         name: node?.name || node?.host || `#${d.nodeInstall}`,
         reinstall: Boolean(node?.installed),
-        modules: node?.installed && node?.modules && typeof node.modules === 'object' ? node.modules : null,
+        modules: node?.modules && typeof node.modules === 'object' ? {...node.modules} : moduleChecks(STARTER),
       };
       render();
+      return;
+    }
+    if (d.imPreset && modals.install) {
+      const chosen=COLLECTOR_PROFILES.find(([id])=>id===d.imPreset);
+      if(chosen) {modals.install.modules=moduleChecks(chosen[2]);render();}
       return;
     }
     if (d.imSubmit) {
@@ -3986,12 +6316,13 @@ export function mount(container, ctx) {
     // ---- Расследования, Порты, Fail2ban, Гигиена, IP Pivot, Правила (v1.4.0) ----
 
     if (d.mitreJump) {
-      openEventsWithFilter({ q: d.mitreJump });
+      openEventsWithFilter({ q: d.mitreJump }, true);
       return;
     }
     if (d.pivotIp) {
       event.stopPropagation();
-      void openIpPivot(d.pivotIp);
+      if (isAdmin() && (!modals.caseDetail || isLinux(modals.caseDetail.data?.alert))) void openIpPivot(d.pivotIp);
+      else openEntity('ip',d.pivotIp,modals.caseDetail?.id);
       return;
     }
     if (d.globalBanIp) {
@@ -4030,6 +6361,7 @@ export function mount(container, ctx) {
     }
     if (d.evToCase) {
       const ev = modals.event;
+      if (!isLinux(ev)) return;
       const evId = num(d.evToCase);
       closeAllModals();
       modals.newCase = {
@@ -4085,10 +6417,13 @@ export function mount(container, ctx) {
         pid: modals.newCase.pid,
         event_ids: modals.newCase.event_ids || [],
       };
+      Object.assign(modals.newCase,{...payload,tags:tags.join(', ')});
+      const draft = modals.newCase;
       await withBusy('create-case', async () => {
         const res = await apiPost(ctx, '/alerts', payload);
         toast('Расследование создано', 'success');
         if (section === 'alerts') await loadAlerts();
+        if (disposed || modals.newCase!==draft) return;
         if (res?.alert?.id) await openCaseDetail(res.alert.id);
         else { closeAllModals(); render(); }
       });
@@ -4098,18 +6433,29 @@ export function mount(container, ctx) {
       const id = num(d.caseSave);
       const q = (k) => container.querySelector(`[data-ce="${k}"]`)?.value ?? '';
       const tags = String(q('tags')).split(',').map((t) => t.trim()).filter(Boolean);
+      const card = modals.caseDetail;
+      const patch = {
+        title: String(q('title')).trim(),
+        status: String(q('status')),
+        severity: String(q('severity')),
+        hypothesis: String(q('hypothesis')),
+        resolution_note: String(q('resolution_note')),
+        tags,
+      };
       await withBusy('case-save', async () => {
-        await apiPatch(ctx, `/alerts/${id}`, {
-          title: String(q('title')).trim(),
-          status: String(q('status')),
-          severity: String(q('severity')),
-          hypothesis: String(q('hypothesis')),
-          resolution_note: String(q('resolution_note')),
-          tags,
-        });
+        const updated = await apiPatch(ctx, `/alerts/${id}`,patch);
+        if (disposed || modals.caseDetail!==card) return;
         toast('Карточка расследования сохранена', 'success');
-        await openCaseDetail(id);
-        if (section === 'alerts') void loadAlerts();
+        // Заметка и результаты подбора событий принадлежат открытому делу.
+        // Сохраняем их при обновлении хронологии после правки карточки.
+        const original = card.data;
+        original.alert = {...original.alert,...patch,...updated?.alert};
+        card.draft = {};
+        card.tab = 'timeline';
+        const fresh = await apiFetch(ctx,`/alerts/${id}`).catch(()=>null);
+        if (disposed || modals.caseDetail!==card) return;
+        if (fresh?.alert && card.data===original) card.data = fresh;
+        if (section==='alerts') await loadAlerts();
       });
       return;
     }
@@ -4122,13 +6468,15 @@ export function mount(container, ctx) {
         const res = await apiPost(ctx, `/alerts/${id}/notes`, { title, content });
         if (modals.caseDetail?.id === id) {
           modals.caseDetail.data = res;
+          modals.caseDetail.noteContent = ''; modals.caseDetail.noteTitle = '';
+          modals.caseDetail.traceId = null; modals.caseDetail.tracePage = null;
           render();
         }
         toast('Заметка добавлена', 'success');
       });
       return;
     }
-    if (d.caseTriage && modals.caseDetail) {
+    if (d.caseTriage && modals.caseDetail && isAdmin() && isLinux(modals.caseDetail.data?.alert)) {
       const id = num(d.caseTriage);
       await withBusy('case-triage', async () => {
         const res = await apiPost(ctx, `/alerts/${id}/triage`, {});
@@ -4140,49 +6488,34 @@ export function mount(container, ctx) {
       });
       return;
     }
-    if (d.caseEvFind && modals.caseDetail) {
-      const qText = String(container.querySelector('[data-case-ev-search]')?.value || '').trim();
-      const cat = String(container.querySelector('[data-case-ev-cat]')?.value || '').trim();
-      modals.caseDetail.searchQ = qText;
-      modals.caseDetail.searchCategory = cat;
+    if ((d.caseEvFind || d.caseEvPreset) && modals.caseDetail?.data?.alert) {
+      const current = modals.caseDetail;
+      const a = current.data.alert;
+      current.searchQ = String(container.querySelector('[data-case-ev-search]')?.value || '').trim();
+      current.searchCategory = String(container.querySelector('[data-case-ev-cat]')?.value || '').trim();
       await withBusy('case-ev-search', async () => {
-        const p = new URLSearchParams({ limit: '50' });
-        if (qText) p.set('q', qText);
-        if (cat) p.set('category', cat);
-        const res = await apiFetch(ctx, `/events?${p.toString()}`);
-        if (!modals.caseDetail) return;
-        const linkedSet = new Set((modals.caseDetail.data?.events || []).map((e) => Number(e.id)));
-        modals.caseDetail.searchDone = true;
-        modals.caseDetail.searchResults = (res?.events || []).filter((e) => !linkedSet.has(Number(e.id)));
-      });
-      return;
-    }
-    if (d.caseEvPreset && modals.caseDetail?.data?.alert) {
-      const a = modals.caseDetail.data.alert;
-      const cat = String(container.querySelector('[data-case-ev-cat]')?.value || '').trim();
-      modals.caseDetail.searchCategory = cat;
-      await withBusy('case-ev-search', async () => {
-        const p = new URLSearchParams({ limit: '50' });
-        if (cat) p.set('category', cat);
-        if (d.caseEvPreset === 'ip' && a.src_ip) {
-          p.set('src_ip', a.src_ip);
-        } else if (d.caseEvPreset === 'window') {
-          p.set('server_id', String(a.server_id));
-          const baseMs = Date.parse(a.last_seen_at || a.first_seen_at || '') || Date.now();
+        const p = new URLSearchParams({limit:'50'});
+        if (!isAdmin()) p.set('case_id',String(a.id));
+        if (current.searchCategory) p.set('category',current.searchCategory);
+        if (current.searchQ && !d.caseEvPreset) p.set('q',current.searchQ);
+        if (d.caseEvPreset === 'ip' && a.src_ip) p.set('src_ip',a.src_ip);
+        if (d.caseEvPreset === 'window' || d.caseEvPreset === 'node') p.set('server_id',String(a.server_id));
+        if (d.caseEvPreset === 'window') {
+          const baseMs = Date.parse(current.data.evidence?.last_ts || a.last_seen_at || a.first_seen_at || '') || Date.now();
           p.set('from', new Date(baseMs - 3600 * 1000).toISOString());
           p.set('to', new Date(baseMs + 3600 * 1000).toISOString());
-        } else {
-          p.set('server_id', String(a.server_id));
         }
         const res = await apiFetch(ctx, `/events?${p.toString()}`);
-        if (!modals.caseDetail) return;
-        const linkedSet = new Set((modals.caseDetail.data?.events || []).map((e) => Number(e.id)));
-        modals.caseDetail.searchDone = true;
-        modals.caseDetail.searchResults = (res?.events || []).filter((e) => !linkedSet.has(Number(e.id)));
+        if (modals.caseDetail!==current) return;
+        const linkedSet = new Set(list(current.data.events).map(e=>Number(e.id)));
+        current.searchDone = true;
+        current.searchResults = list(res?.events).filter(e=>isEvidence(e) && !linkedSet.has(Number(e.id)) && !list(e.alert_ids).includes(a.id));
+        current.searchTruncated = num(res?.total)>50;
       });
       return;
     }
     if (d.caseEvReset && modals.caseDetail) {
+      modals.caseDetail.selectedEventIds.clear();
       modals.caseDetail.searchQ = '';
       modals.caseDetail.searchCategory = '';
       modals.caseDetail.searchDone = false;
@@ -4226,19 +6559,7 @@ export function mount(container, ctx) {
         if (fmt === 'json') {
           downloadBlob(`sirena-case-${id}.json`, JSON.stringify(data, null, 2), 'application/json;charset=utf-8');
         } else {
-          const a = data.alert;
-          const md = [
-            `# Отчёт по инциденту #${a.id}: ${a.title}`,
-            `- Статус: ${ALERT_STATUS_LABEL[a.status] || a.status}`,
-            `- Критичность: ${SEV_LABEL[a.severity] || a.severity}`,
-            `- Нода: ${a.server_name || nodeName(a.server_id)}`,
-            a.hypothesis ? `\n## Гипотеза\n${a.hypothesis}` : '',
-            a.resolution_note ? `\n## Итог\n${a.resolution_note}` : '',
-            `\n## Связанные события (${(data.events || []).length})`,
-            ...(data.events || []).map((e) => `- \`${e.ts}\` [${e.severity}] ${e.title} — ${e.summary || ''}`),
-            `\n## Заметки и Triage (${(data.notes || []).length})`,
-            ...(data.notes || []).map((n) => `### ${n.title || 'Заметка'} (${n.actor}, ${n.created_at})\n${n.content}\n`),
-          ].filter(Boolean).join('\n');
+          const md = caseMarkdown(data);
           downloadBlob(`sirena-case-${id}.md`, md, 'text/markdown;charset=utf-8');
         }
       } catch (err) {
@@ -4481,6 +6802,22 @@ export function mount(container, ctx) {
     if (disposed) return;
     const el = event.target;
     if (!(el instanceof HTMLElement)) return;
+    if (modals.install && MODULES.some(m=>m.key===el.dataset.imModule)) {
+      modals.install.modules[el.dataset.imModule]=!!el.checked;
+      for(const button of container.querySelectorAll('[data-im-preset]')) {
+        const preset=COLLECTOR_PROFILES.find(([id])=>id===button.dataset.imPreset);
+        const active=!!preset && MODULES.every(m=>(modals.install.modules[m.key]!==false)===preset[2].includes(m.key));
+        button.setAttribute('aria-pressed',String(active));
+        button.className=active ? BTN_PRIMARY:BTN;
+      }
+      return;
+    }
+    if (el.dataset.ce && modals.caseDetail) {
+      modals.caseDetail.draft[el.dataset.ce==='tags'?'tagsText':el.dataset.ce] = el.value;
+      return;
+    }
+    if (el.dataset.svFile) { void readStudioFile(el); return; }
+    if (el.dataset.svField) { updateStudioField(el,true); return; }
     if (modals.hygiene && ['hours','drop_points'].includes(el.dataset.auditOption)) {
       modals.hygiene[el.dataset.auditOption] = Number(el.value);
       return;
@@ -4548,6 +6885,7 @@ export function mount(container, ctx) {
     }
     if (el.hasAttribute?.('data-case-pick-ev') && modals.caseDetail) {
       const eid = Number(el.dataset.casePickEv);
+      if (el.checked && modals.caseDetail.selectedEventIds.size>=100) {el.checked=false; return toast('За один раз можно привязать до 100 событий.','error');}
       if (el.checked) modals.caseDetail.selectedEventIds.add(eid);
       else modals.caseDetail.selectedEventIds.delete(eid);
       render();
@@ -4566,6 +6904,15 @@ export function mount(container, ctx) {
   function onInputDebounced(event) {
     if (disposed) return;
     const el = event.target;
+    if (el.dataset?.ce && modals.caseDetail) {
+      modals.caseDetail.draft[el.dataset.ce==='tags'?'tagsText':el.dataset.ce] = el.value;
+      return;
+    }
+    if (el.dataset?.cn && modals.caseDetail) {
+      modals.caseDetail[el.dataset.cn==='title'?'noteTitle':'noteContent'] = el.value;
+      return;
+    }
+    if (el.dataset?.svField) { updateStudioField(el,false); return; }
     if (el.dataset?.winField) {
       const id = Number(el.dataset.winId);
       const draft = windowsDraft.get(id) || windows.find(h => h.id === id);
@@ -4589,7 +6936,7 @@ export function mount(container, ctx) {
       return;
     }
     if (!(el instanceof HTMLElement) || !el.hasAttribute?.('data-f')) return;
-    if (el.tagName !== 'INPUT') return;
+    if (el.tagName !== 'INPUT' || el.type === 'datetime-local') return;
     clearTimeout(onInputDebounced.timer);
     onInputDebounced.timer = setTimeout(() => {
       if (disposed) return;
@@ -4600,6 +6947,26 @@ export function mount(container, ctx) {
   }
 
   function onKeydown(event) {
+    if (event.target?.dataset?.eventOpen && (event.key==='Enter'||event.key===' ') && container.contains(event.target)) {
+      event.preventDefault();
+      event.target.click();
+      return;
+    }
+    if (event.target?.dataset?.svField && container.contains(event.target) && event.key === 'Enter') {
+      const key = event.target.dataset.svField;
+      const action = key === 'entity-q' ? 'entity-search' : key === 'query' && (event.ctrlKey || event.metaKey) ? 'hunt-run'
+        : key === 'hunt-value' ? 'hunt-add' : key === 'hunt-name' ? 'hunt-save' : null;
+      if (action) { event.preventDefault(); void onStudioAction({sv:action}); return; }
+    }
+    if (event.key === 'Tab' && hasOpenModal() && container.contains(event.target)) {
+      const dialog = container.querySelector('[role="dialog"]');
+      const controls = [...(dialog?.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),summary,[tabindex="0"]') || [])]
+        .filter(el => el.getClientRects().length);
+      if (controls.length && event.target === (event.shiftKey ? controls[0] : controls.at(-1))) {
+        event.preventDefault();
+        (event.shiftKey ? controls.at(-1) : controls[0]).focus();
+      }
+    }
     if (event.target?.dataset?.heatCell && container.contains(event.target) && event.key.startsWith('Arrow')) {
       const [day, h] = event.target.dataset.heatCell.split('-').map(Number);
       const nextDay = day + Number(event.key === 'ArrowDown') - Number(event.key === 'ArrowUp');
@@ -4637,11 +7004,11 @@ export function mount(container, ctx) {
 
   render();
   void loadSection();
-  if (!nodes.length) void loadNodesQuiet().then(() => { if (!disposed) render(); });
 
   const timer = setInterval(() => {
     const hasModal = hasOpenModal();
-    if (!disposed && autoRefresh && !hasModal && !blockSelection.size && !(section === 'response' && blockPending)) void loadSection(true);
+    if (!disposed && !document.hidden && autoRefresh && shouldPoll() && !loading && !hasModal && !busy.size && !blockSelection.size
+        && !(section === 'response' && (blockPending || container.querySelector('[data-st]:focus')))) void loadSection(true);
   }, POLL_MS);
 
   return () => {
