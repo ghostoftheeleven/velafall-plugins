@@ -111,7 +111,8 @@ export function registerSirenaApi(env) {
     const last=store.get('last_incomplete',null);
     const {max_events,retention_days}=getSettings();
     return {nodes:sources.nodes(),storage:{...store.storage(),max_events,retention_days},notifications:alerts.counts(),panel:store.get('panel',null),
-      detection:last&&Date.now()-Date.parse(last.ts)<86400000?last:detection,profile_full:store.get('profile_full',false),
+      detection:last&&Date.now()-Date.parse(last.ts)<86400000?last:detection,recheck:alerts.recheckStatus(),
+      profile_full:store.get('profile_full',false),
       profile_sampled:Date.now()-store.get('profile_sampled',0)<86400000,
       behavior_incomplete:Date.now()-store.get('behavior_incomplete',0)<86400000,
       imports:db.prepare('SELECT * FROM plg_sirena_imports ORDER BY id DESC').all()};

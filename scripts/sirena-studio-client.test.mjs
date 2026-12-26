@@ -118,7 +118,7 @@ async function setup(t,section,role='admin',options={}) {
   const controls = new Map([['[data-query-hints]',hints]]);
   root.querySelector = selector => controls.get(selector) || null;
   options.prepare?.(mock);
-  destroy = mount(root,{pluginId:'sirena',version:'2.0.0',section,role,apiFetch:mock.apiFetch,
+  destroy = mount(root,{pluginId:'sirena',version:'2.0.1',section,role,apiFetch:mock.apiFetch,
     toast:(message,type)=>notices.push({message,type}),confirm:async()=>true,...options.ctx});
   async function send(name,dataset,props={},event={}) {
     const target = Object.assign(new Element(),{dataset},props);
@@ -424,6 +424,7 @@ test('Импорт Sigma не создаёт активного правила, 
 test('Диагностика показывает потери, неполный анализ, заполненные профили и не запускает повтор автоматически',async t=>{
   const ui=await setup(t,'sources','admin',{prepare:fx=>{
     fx.routes['/sources'].profile_full=true;
+    fx.routes['/sources'].recheck={pending:1,completed:5,failed:1,created:2};
     Object.assign(fx.routes['/sources'].nodes[0],{degraded_until:Date.now()+500000,reduced_ssh:701});
   }});
   assert.ok(ui.html().includes('блокировки SSH приостановлены'));
@@ -431,6 +432,8 @@ test('Диагностика показывает потери, неполный
   assert.ok(ui.html().includes('701'));
   assert.ok(ui.html().includes('Обнаружены разрывы'));
   assert.ok(ui.html().includes('Превышено время анализа'));
+  assert.ok(ui.html().includes('Ожидают повторной проверки в фоне'));
+  assert.ok(ui.html().includes('Новых инцидентов при повторе'));
   assert.ok(ui.html().includes('лимит профилей'));
   assert.ok(ui.html().includes('Удалено без архива'));
   await ui.poll();

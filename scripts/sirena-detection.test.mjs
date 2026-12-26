@@ -36,6 +36,17 @@ function fixture(t, withSource = false) {
   return { db, add, det: createSirenaDetection({ db }) };
 }
 
+test('Новые события не занимают лимит отложенной проверки даже в том же окне времени', t => {
+  const {add, det} = fixture(t);
+  const first = add(1, fail);
+  const last = add(20, login);
+  for (let i = 0; i < 20; i++) add(10, fail);
+  const result = det.match([last], [], {limit: 4, until_id: last.id});
+  assert.equal(result.truncated, false);
+  assert.deepEqual(result.matches[0].event_ids, [first.id, last.id]);
+  assert.equal(result.matches[0].count, 3);
+});
+
 test('Простые правила нормализуются без мутаций, версии и источники сохраняются', () => {
   const { normalize, templates } = createSirenaDetection();
   const old = Object.freeze({ id: 15, category: 'web', match_text: 'Ошибка', enabled: 1, notify_tg: 0,

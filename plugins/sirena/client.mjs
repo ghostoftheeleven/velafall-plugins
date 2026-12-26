@@ -2994,6 +2994,7 @@ export function mount(container, ctx) {
     const delivery = data.notifications || {};
     const panel = data.panel;
     const run = data.detection;
+    const recheck = data.recheck;
     const states = {
       running:'Работает',ok:'Доступен',active:'Подключён',healthy:'В норме',ready:'Готов',
       not_installed:'Нет коллектора',stopped:'Остановлен',error:'Ошибка',unknown:'Нет данных',
@@ -3064,6 +3065,13 @@ export function mount(container, ctx) {
             ${data.profile_sampled ? '<div class="sv-warning">За сутки достигнут предел новых значений профиля на одной из нод. События доступны в журнале.</div>' : ''}
             ${data.behavior_incomplete ? '<div class="sv-warning">За последние сутки расчёт риска достиг лимита. Проверьте сигналы вручную в разделе «Объекты».</div>' : ''}
             ${run?.truncated ? '<div class="sv-warning">Анализ выполнен частично. Часть событий могла остаться без проверки.</div>' : ''}
+            ${recheck?.pending ? `<div role="status" class="sv-warning">Ожидают повторной проверки в фоне · ${number(recheck.pending)}</div>` : ''}
+            ${recheck && (recheck.completed || recheck.failed) ? svFacts([
+              ['Перепроверено пакетов',number(recheck.completed),true],
+              ['Новых инцидентов при повторе',number(recheck.created),true],
+              ['Незавершённых проверок',number(recheck.failed),true],
+              ['Последний успешный повтор',recheck.last_success?utcStamp(recheck.last_success):'Нет данных',true],
+            ]) : ''}
             ${run ? svFacts([['Проверено записей',number(run.scanned),true],['Последний запуск',run.ts?utcStamp(run.ts):'Нет данных',true]]) : help('Нет сведений о последней проверке.')}
             ${list(run?.warnings).map(msg=>help(msg)).join('')}
             <div><button type="button" class="sv-link" data-nav="rules">Открыть правила →</button></div>

@@ -90,5 +90,5 @@ export function createSirenaJobs({db,Worker,HttpError}) {
     for(const job of queue.splice(0))job.reject(busy());
     complete(busy());
   }
-  return {run,dispose};
+  return {run,dispose,busy:()=>closed||!!active||queue.length>0};
 }

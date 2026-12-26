@@ -50,6 +50,11 @@ export function createSirenaQueries({db,codec,hunt,packages,DatabaseSync,gunzipS
       return result;
     } finally {if(src.db!==db)src.db.close();}
   }
+  // Internal only. IDs come from one committed live page, never from a
+  // user-supplied query. Retention may have run since this job was enqueued.
+  function recheck({ids,active,skip,bruteId}) {
+    return sirenaRecheckMatch({db,detection:createDetection({db}),ids,active,skip,bruteId,max_ms:300});
+  }
   // SQL and parameters for this call are compiled by buildEventFilters in the
   // trusted runtime, never taken from the body of a request.
   function legacy({sql,params,limit,offset,onlyRows=false}) {
@@ -164,6 +169,7 @@ export function createSirenaQueries({db,codec,hunt,packages,DatabaseSync,gunzipS
     let result;
     if(name==='hunt')result=search(args.input,args.restricted);
     else if(name==='replay')result=replay(args);
+    else if(name==='recheck')result=recheck(args);
     else if(name==='legacy')result=legacy(args);
     else if(name==='entities')result=entities(args.input,args.detail);
     else if(name==='package')result=fullCase(args.id,args.redacted);

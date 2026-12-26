@@ -54,6 +54,7 @@ export function fixture(t,{file=false,notify=async()=>true,windows=()=>[],seed=n
   seed(db);
   let stop=register(ctx);
   function restart(){stop();routes.clear();polls.length=0;stop=register(ctx);}
+  function halt(){const current=stop;stop=()=>{};current();}
   t.after(()=>{stop();db.close();if(file)panel.close();fs.rmSync(dir,{recursive:true,force:true});});
   function install(id){
     db.prepare("INSERT OR REPLACE INTO plg_sirena_nodes(server_id,agent_version,installed,status) VALUES(?,?,1,'running')").run(id,AGENT_VERSION);
@@ -72,7 +73,7 @@ export function fixture(t,{file=false,notify=async()=>true,windows=()=>[],seed=n
     if(next)queue.push(next);
     return api('post /nodes/:id/sync',{},{id});
   }
-  return {api,sync,db,panel,dir,menu,calls,queue,writes,settings,restart,install,transaction:ctx.transaction,teardown:()=>teardown({id:1}),poll:()=>polls[0]()};
+  return {api,sync,db,panel,dir,menu,calls,queue,writes,settings,restart,halt,install,transaction:ctx.transaction,teardown:()=>teardown({id:1}),poll:()=>polls[0]()};
 }
 
 // Many ties in ts, with a protected prefix and a small unlinked tail.

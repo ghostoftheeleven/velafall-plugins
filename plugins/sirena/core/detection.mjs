@@ -228,6 +228,7 @@ export function createSirenaDetection({ db, limits = {}, imports = false } = {})
     }
     function expired() {
       if (!stopped && performance.now() >= deadline) {
+        result.timed_out = true;
         warn('Достигнут предел времени корреляции');
         stopped = true;
       }
@@ -237,6 +238,7 @@ export function createSirenaDetection({ db, limits = {}, imports = false } = {})
     // A row can fan out to many usernames and rules, so cap that separately.
     function canClassify() {
       if (!intakeClosed && performance.now() >= intakeDeadline) {
+        result.timed_out = true;
         incomplete('Достигнут предел времени отбора событий');
         intakeClosed = true;
       }
@@ -280,7 +282,7 @@ export function createSirenaDetection({ db, limits = {}, imports = false } = {})
       }
       result.matches.push(hit);
     }
-    return { result, maxRows, maxRules, warn, incomplete, expired, canClassify, canRead, candidate, consume, emit,
+    return { result, maxRows, maxRules, untilId: options.until_id ?? Infinity, warn, incomplete, expired, canClassify, canRead, candidate, consume, emit,
       linkSlots: () => maxLinks - links };
   }
 
@@ -419,7 +421,10 @@ export function createSirenaDetection({ db, limits = {}, imports = false } = {})
     const select = Array.from(columns).filter(k => k !== 'source_origin' || readSource).join(',');
     const where = selector === 'event_type' ? 'event_type COLLATE NOCASE' : selector;
     const prefix = 'SELECT ' + select + ' FROM ' + table + ' WHERE ' + where;
-    const range = ' AND ts >= ? AND ts <= ?';
+    // A deferred live batch must see its original ID range. Filter inside
+    // each index seek so later arrivals cannot exhaust its row allowance.
+    const bounded = Number.isSafeInteger(b.untilId);
+    const range = ' AND ts >= ? AND ts <= ?' + (bounded ? ' AND id <= ?' : '');
     // Each index ends with an implicit rowid ASC. Reverse both keys together
     // to avoid a temp sort even for a burst sharing one timestamp.
     const tie = selector === 'src_ip' || selector === 'server_id' ? 'ASC' : 'DESC';
@@ -429,7 +434,9 @@ export function createSirenaDetection({ db, limits = {}, imports = false } = {})
     const sql = manyIps
       ? prefix + ' IN (' + terms.map(() => '?').join(',') + ')' + range + ' ORDER BY src_ip, ts DESC, id ASC LIMIT ?'
       : terms.map(() => prefix + ' = ?' + range).join(' UNION ALL ') + ' ORDER BY ts DESC, id ' + tie + ' LIMIT ?';
-    const args = manyIps ? [...terms, iso(from), iso(to)] : terms.flatMap(term => [term, iso(from), iso(to)]);
+    const bounds = [iso(from), iso(to)];
+    if (bounded) bounds.push(b.untilId);
+    const args = manyIps ? [...terms, ...bounds] : terms.flatMap(term => [term, ...bounds]);
     const stmt = db.prepare(sql);
     for (const row of stmt.iterate(...args, Math.max(1, b.maxRows - b.result.scanned + 1))) {
       if (!b.canRead() || !b.consume(row)) break;
@@ -1056,4 +1063,42 @@ export function createSirenaDetection({ db, limits = {}, imports = false } = {})
   }
 
   return { normalize, sigma, templates, match, replay, range };
+}
+
+// Shared by the live caller and the read-only retry worker.
+export function sirenaExclusionMatches(ex, serverId, item, ruleId = null) {
+  if (ex.server_id !== null && ex.server_id !== undefined && Number(ex.server_id) !== Number(serverId)) return false;
+  if (ex.rule_id && ruleId !== null && ex.rule_id !== ruleId) return false;
+  if (ex.rule_id && ruleId === null && item.rule_id && ex.rule_id !== item.rule_id) return false;
+  if (ex.rule_id && ruleId === null && !item.rule_id) return false;
+  if (ex.category && item.category !== ex.category) return false;
+  if (ex.event_type && item.event_type !== ex.event_type) return false;
+  if (ex.src_ip && (item.src_ip || '') !== ex.src_ip) return false;
+  if (ex.username && (item.username || '') !== ex.username) return false;
+  if (ex.process_name && (item.process_name || '') !== ex.process_name) return false;
+  if (ex.cmdline_contains && !String(item.cmdline || item.description || '').toLowerCase().includes(ex.cmdline_contains.toLowerCase())) return false;
+  if (ex.file_path_contains && !String(item.file_path || item.title || '').toLowerCase().includes(ex.file_path_contains.toLowerCase())) return false;
+  if (ex.title_contains && !String(item.title || '').toLowerCase().includes(ex.title_contains.toLowerCase())) return false;
+  return true;
+}
+
+export function sirenaRuleFilter(skip, bruteId) {
+  if (!skip.length) return undefined;
+  return (ev, id) => skip.some(ex => sirenaExclusionMatches(ex, ev.server_id, ev,
+    id === 'custom_' + bruteId ? 'ssh_bruteforce' : id));
+}
+
+// Match one persisted ingestion batch. Retention may remove rows between the
+// live pass and the retry; evaluate the remainder without moving the upper
+// bound, so later arrivals are never joined into old evidence.
+export function sirenaRecheckMatch({ db, detection, ids, active = [], skip = [], bruteId, max_ms = 300 }) {
+  const empty = { matches: [], scanned: 0, truncated: false, warnings: [], missing: true };
+  if (!Array.isArray(ids) || !ids.length || ids.length > 500 || !ids.every(Number.isSafeInteger)) return empty;
+  const rows = db.prepare(`SELECT * FROM plg_sirena_events
+    WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`).all(JSON.stringify(ids));
+  if (!rows.length) return empty;
+  const result = detection.match(rows, active, {
+    max_ms, until_id: Math.max(...ids), exclude: sirenaRuleFilter(skip, bruteId),
+  });
+  return { ...result, missing: rows.length !== ids.length };
 }

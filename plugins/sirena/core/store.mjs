@@ -87,6 +87,21 @@ export function createSirenaStore({db,transaction,codec}) {
     return row?JSON.parse(row.body):fallback;
   }
   const set=(key,v)=>writer.run(key,JSON.stringify(v));
+  // Retention can remove an earlier step even while the current batch
+  // survives. Mark intersecting windows in the deletion transaction.
+  function noteRemoval(rows) {
+    const state=get('correlation_recheck',null);
+    if(!state?.items.length)return;
+    let changed=false;
+    for(const item of state.items){
+      if(item.history_changed)continue;
+      if(!rows||rows.some(row=>row.id<=item.ids.at(-1)&&row.ts>=item.from&&row.ts<=item.to)){
+        changed=true;
+        item.history_changed=true;
+      }
+    }
+    if(changed)set('correlation_recheck',state);
+  }
   const index=db.prepare('INSERT OR REPLACE INTO plg_sirena_search(id,doc) VALUES(?,?)');
   const plus=db.prepare(`INSERT INTO plg_sirena_daily(server_id,day,category,events,high) VALUES(?,?,?,1,?)
     ON CONFLICT(day,server_id,category) DO UPDATE SET events=events+1,high=high+excluded.high`);
@@ -156,5 +171,5 @@ export function createSirenaStore({db,transaction,codec}) {
       discarded:get('discarded',0),skipped_evidence:getsLost(),archive_errors:get('archive_errors',0)};
   }
   function getsLost() {return Number(db.prepare('SELECT sum(evidence_lost) n FROM plg_sirena_alerts').get().n||0);}
-  return { get,set,add,policy,savePolicy,behavior,size,storage,backfill,embedded,protectedIds,paused };
+  return { get,set,add,policy,savePolicy,behavior,size,storage,backfill,embedded,protectedIds,paused,noteRemoval };
 }

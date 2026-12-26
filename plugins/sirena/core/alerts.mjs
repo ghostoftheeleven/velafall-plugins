@@ -1,5 +1,6 @@
 export function createSirenaAlerts({db,store,detection,transaction,HttpError,recordAuditAction,
-  now,exclusionMatches,findMatchingExclusion,shouldNotifyTg,telegram,formatTelegram,settings,paused,cleanText}) {
+  jobs,createHash,notifyLive,loadEnabledExclusions,
+  now,findMatchingExclusion,shouldNotifyTg,telegram,formatTelegram,settings,paused,cleanText}) {
   const ranks={info:0,low:1,medium:2,high:3,critical:4};
   const select=db.prepare('SELECT * FROM plg_sirena_custom_rules WHERE id=?');
   const history=db.prepare(`INSERT OR IGNORE INTO plg_sirena_rule_versions(rule_id,version,created_at,actor,rule_json)
@@ -149,17 +150,17 @@ export function createSirenaAlerts({db,store,detection,transaction,HttpError,rec
   }
   const countHit=db.prepare('UPDATE plg_sirena_custom_rules SET hit_count=hit_count+1,last_hit_at=? WHERE id=?');
   const bruteId=Number.MAX_SAFE_INTEGER;
-  function detect(rows,cfg,exclusions,accept,banned) {
-    if(!rows.length)return 0;
+  function policy(ssh,cfg=settings(),exclusions=loadEnabledExclusions()) {
     const active=rules(true);
-    if(rows.some(e=>e.event_type==='ssh_failed'&&e.origin==='live')) active.unshift({
+    if(ssh)active.unshift({
       id:bruteId,name:'Перебор паролей SSH',threshold:cfg.ssh_bruteforce_threshold,window_sec:600,
       group_by:['server_id','src_ip'],steps:[{event_type:'ssh_failed',origin:'live'}],
       mitre_tactic:'Credential Access',mitre_technique:'T1110'
     });
     const skip=exclusions.filter(e=>e.action==='suppress_alerts');
-    const result=detection.match(rows,active,{max_ms:80,
-      exclude:skip.length?((ev,id)=>skip.some(ex=>exclusionMatches(ex,ev.server_id,ev,id==='custom_'+bruteId?'ssh_bruteforce':id))):undefined});
+    return {ssh,active,skip,bruteId,cfg,exclusions};
+  }
+  function record(result,cfg,accept,banned) {
     let created=0;
     for(const hit of result.matches) {
       if(hit.rule_id==='custom_'+bruteId) {
@@ -177,10 +178,47 @@ export function createSirenaAlerts({db,store,detection,transaction,HttpError,rec
         countHit.run(now(),id);
       }
     }
-    const diagnostic={ts:now(),warnings:result.warnings,truncated:result.truncated,scanned:result.scanned};
-    store.set('detection',diagnostic);
-    if(result.truncated)store.set('last_incomplete',diagnostic);
     return created;
   }
-  return {emit,detect,rules,remember,save,versions,retry,flush,counts,dispose(){closed=true;}};
+  const prior=db.prepare(`SELECT a.status,a.id FROM plg_sirena_alert_events ae JOIN plg_sirena_alerts a ON a.id=ae.alert_id
+    WHERE ae.event_id=? AND a.fingerprint=? ORDER BY a.id DESC LIMIT 1`);
+  const label=db.prepare('SELECT id,name,host FROM servers WHERE id=?');
+  const updateOpen=db.prepare(`UPDATE plg_sirena_nodes SET open_alerts=(SELECT COUNT(*) FROM plg_sirena_alerts
+    WHERE server_id=? AND status='open') WHERE server_id=?`);
+  function apply(result,{cfg,exclusions},blocked) {
+    const bans=new Set();
+    if(blocked.length)for(const row of db.prepare(`SELECT server_id,src_ip FROM plg_sirena_events
+      WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(blocked)))bans.add(row.server_id+'/'+row.src_ip);
+    const changed=new Set();
+    const created=record(result,cfg,hit=>{
+      // A human may already have closed the incident after a partial hit.
+      const already=prior.get(hit.sample_event_id,hit.fingerprint);
+      if(already&&['resolved','false_positive','dismissed'].includes(already.status))return {created:false};
+      const id=hit.server_id;
+      const server=label.get(id)||{id,name:id===0?'Панель':id<0?'Windows №'+(-id):'#'+id,host:''};
+      const saved=emit(server,hit,cfg,exclusions);
+      if(saved.created&&id>0)changed.add(id);
+      return saved;
+    },(id,ip)=>bans.has(id+'/'+ip));
+    for(const id of changed)updateOpen.run(id,id);
+    return created;
+  }
+  const recheck=createSirenaRecheck({db,store,transaction,jobs,createHash,policy,detection,apply,paused,now,
+    notifyLive(){flush();notifyLive();}});
+  function detect(rows,cfg,exclusions,accept,banned) {
+    if(!rows.length)return 0;
+    const plan=policy(rows.some(e=>e.event_type==='ssh_failed'&&e.origin==='live'),cfg,exclusions);
+    const result=detection.match(rows,plan.active,{max_ms:80,exclude:sirenaRuleFilter(plan.skip,bruteId)});
+    const diagnostic={ts:now(),warnings:result.warnings,truncated:result.truncated,scanned:result.scanned};
+    const pending=result.timed_out&&recheck.enqueue(rows,plan,diagnostic,banned);
+    // A partial group can change its representative sample on retry. Avoid
+    // announcing it twice or retaining incomplete evidence after recovery.
+    if(pending)result.matches=result.matches.filter(hit=>!hit.evidence_truncated);
+    const created=record(result,cfg,accept,banned);
+    store.set('detection',diagnostic);
+    if(result.truncated&&!pending)store.set('last_incomplete',diagnostic);
+    return created;
+  }
+  return {emit,detect,rules,remember,save,versions,retry,flush,counts,recheckStatus:recheck.status,
+    dispose(){closed=true;recheck.dispose();}};
 }

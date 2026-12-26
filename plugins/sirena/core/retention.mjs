@@ -85,6 +85,7 @@ export function createSirenaRetention({db,store,transaction,gzipSync}) {
         archive.run(rows[0].ts,rows.at(-1).ts,rows.length,data.length,data,new Date().toISOString());
       } else if(rows.length)store.set('discarded',store.get('discarded',0)+rows.length);
       if(rows.length) {
+        store.noteRemoval(rows);
         const ids=JSON.stringify(rows.map(r=>r.id));
         for(const row of rows)mark.run(row.id,row.id);
         links.run(ids);
