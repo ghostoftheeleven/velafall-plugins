@@ -1,18 +1,18 @@
 {
   "abi": 1,
-  "version": "1.4.2",
-  "commit": "0c41011dd2c9c583756322160c20992d77924315",
-  "integrity": "sha512-RO5pESofvVO9RNo8N+WNoq0QZo5ygLCfjntsF/ryMlBQzN8Kp5QgqUPOi4eNjvfujo+9lObwEBTVxM/pSat6IA==",
+  "version": "1.5.0",
+  "commit": "1c2747c22798771751ff00cce0b4a44260ccb9cf",
+  "integrity": "sha512-qg7yd6GzhPKwguIvHOrbNgYJp5xchbOSUwcVkERwOsxNGgrer6obAMHCc31uEkkDaiV+Ou0OPE/oyRa55NL7Fg==",
   "workers": {
     "amneziawg": "71b9b69555a59eed60b6325daf2c7c3bbd8ebb3b4fe766efd7a220ea91890ace",
     "vless-reality": "419cc9e89781e8904e16817f808de3f515a4ca2431ab937ee30f965a9c6b91ef",
     "rustdesk": "cdf4ed86607c547b8578e6eee52d5ae46b7d6178bed1c0464d79ddd5f2315079",
     "adguard-home": "8d34717419c4ce8356cf8cb59465e1e4e13496edd07ece3a0c30ff5dfdb6be5b",
     "stalwart-mail": "8489959474e9c2d59e092a35cc40ac28486987d64ba5cf64c192bd6b80764f09",
-    "privatebin": "b8a3eb850de7726c7805bae36fa5d2ac9639572a3f62d2e3de33aa38a21583e2",
-    "librespeed": "5a5bc671c89ecd3313b282ff4da2514b56d88e3bc55b0b643380fa12b9333c9b",
+    "privatebin": "35954430426e27d70819881ecbfde5f6bd32238d8b3a96292ce35f116aad9cea",
+    "librespeed": "fbf0a95e4a0727bc5825df167df70bcf9885e65d4c73c4df7d50b6cabe0fbc3d",
     "midnight-protocol": "2d21f81e90afb03fb9602d1b4dcc84b74779e70a2c68a124c68125136bf79f14",
     "caddy-manager": "5cd589a0137c1204c7d55ab4de008ef1ad3a5ed50c3dce64094550588bc595ea",
-    "sirena": "72dc21f8a903045cc38bc73aec59a0192c71122a0fa0b0e25c0131148def9a6d"
+    "sirena": "1a7ddc461fd3ab0911142dad121f161a284842d3e9a518b5f9485130ccbc3d13"
   }
 }
