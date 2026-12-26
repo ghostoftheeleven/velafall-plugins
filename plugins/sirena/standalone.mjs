@@ -1233,6 +1233,97 @@ export function createSirenaDetection({ db, limits = {}, imports = false } = {})
   return { normalize, sigma, templates, match, replay, range };
 }
 
+// Shared by the live caller, the read-only retry worker and the standalone tool.
+function sirenaIpv4Bits(input) {
+  const parts=String(input||'').split('.');
+  if(parts.length!==4)return null;
+  let value=0n;
+  for(const part of parts) {
+    if(!/^\d{1,3}$/.test(part))return null;
+    const n=Number(part);
+    if(n>255)return null;
+    value=(value<<8n)+BigInt(n);
+  }
+  return {version:4,bits:value,width:32};
+}
+function sirenaIpv6Bits(input) {
+  let text=String(input||'');
+  if(!text||text.includes('%'))return null;
+  if(text.includes('.')) {
+    const at=text.lastIndexOf(':');
+    if(at<0)return null;
+    const v4=sirenaIpv4Bits(text.slice(at+1));
+    if(!v4)return null;
+    const n=Number(v4.bits);
+    text=text.slice(0,at)+':'+((n>>>16)&65535).toString(16)+':'+(n&65535).toString(16);
+  }
+  const halves=text.split('::');
+  if(halves.length>2)return null;
+  const parseHalf=part=>!part?[]:part.split(':').map(x=>{
+    if(!/^[0-9a-fA-F]{1,4}$/.test(x))return null;
+    return parseInt(x,16);
+  });
+  const head=parseHalf(halves[0]),tailParts=parseHalf(halves[1]||'');
+  if(!head||!tailParts||head.some(x=>x==null)||tailParts.some(x=>x==null))return null;
+  if(halves.length===1&&head.length!==8)return null;
+  if(head.length+tailParts.length>8)return null;
+  const zeros=Array(8-head.length-tailParts.length).fill(0);
+  const groups=halves.length===1?head:[...head,...zeros,...tailParts];
+  if(groups.length!==8)return null;
+  let value=0n;
+  for(const group of groups)value=(value<<16n)+BigInt(group);
+  return {version:6,bits:value,width:128};
+}
+function sirenaIpBits(input) {
+  return sirenaIpv4Bits(input)||sirenaIpv6Bits(input);
+}
+function sirenaCanonIp(parsed) {
+  if(parsed.version===4) {
+    const n=Number(parsed.bits);
+    return [(n>>>24)&255,(n>>>16)&255,(n>>>8)&255,n&255].join('.');
+  }
+  const groups=[];
+  for(let i=0;i<8;i++)groups.push(Number((parsed.bits>>BigInt((7-i)*16))&0xffffn).toString(16));
+  let bestAt=-1,bestLen=0;
+  for(let i=0;i<8;) {
+    if(groups[i]!=='0'){i++;continue;}
+    let end=i;
+    while(end<8&&groups[end]==='0')end++;
+    if(end-i>bestLen){bestAt=i;bestLen=end-i;}
+    i=end;
+  }
+  if(bestLen<2)return groups.join(':');
+  const left=groups.slice(0,bestAt).join(':'),right=groups.slice(bestAt+bestLen).join(':');
+  return left+'::'+right;
+}
+export function sirenaNormalizeIpOrCidr(input) {
+  const text=String(input||'').trim();
+  if(!text||text.length>80)return null;
+  const [addr,prefixText,extra]=text.split('/');
+  if(extra!==undefined)return null;
+  const parsed=sirenaIpBits(addr);
+  if(!parsed)return null;
+  if(prefixText===undefined)return sirenaCanonIp(parsed);
+  if(!/^\d+$/.test(prefixText))return null;
+  const prefix=Number(prefixText);
+  const min=parsed.version===4?8:16,max=parsed.version===4?32:128;
+  if(prefix<min||prefix>max)return null;
+  const shift=BigInt(parsed.width-prefix);
+  const network=(parsed.bits>>shift)<<shift;
+  return sirenaCanonIp({...parsed,bits:network})+'/'+prefix;
+}
+function sirenaIpMatches(value,pattern) {
+  const ip=sirenaIpBits(value);
+  if(!ip)return false;
+  const [addr,prefixText]=String(pattern).split('/');
+  const network=sirenaIpBits(addr);
+  if(!network||network.version!==ip.version)return false;
+  if(prefixText===undefined)return ip.bits===network.bits;
+  const prefix=Number(prefixText);
+  const shift=BigInt(ip.width-prefix);
+  return (ip.bits>>shift)===(network.bits>>shift);
+}
+
 // Shared by the live caller and the read-only retry worker.
 export function sirenaExclusionMatches(ex, serverId, item, ruleId = null) {
   if (ex.server_id !== null && ex.server_id !== undefined && Number(ex.server_id) !== Number(serverId)) return false;
@@ -1241,7 +1332,7 @@ export function sirenaExclusionMatches(ex, serverId, item, ruleId = null) {
   if (ex.rule_id && ruleId === null && !item.rule_id) return false;
   if (ex.category && item.category !== ex.category) return false;
   if (ex.event_type && item.event_type !== ex.event_type) return false;
-  if (ex.src_ip && (item.src_ip || '') !== ex.src_ip) return false;
+  if (ex.src_ip && !sirenaIpMatches(item.src_ip || '', ex.src_ip)) return false;
   if (ex.username && (item.username || '') !== ex.username) return false;
   if (ex.process_name && (item.process_name || '') !== ex.process_name) return false;
   if (ex.cmdline_contains && !String(item.cmdline || item.description || '').toLowerCase().includes(ex.cmdline_contains.toLowerCase())) return false;

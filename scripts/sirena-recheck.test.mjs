@@ -145,7 +145,7 @@ test('очистка предыдущего шага цепочки до зап�
   assert.match(detection.warnings.join(' '),/удалены события/);
 });
 
-test('повтор учитывает блокировки Fail2ban на момент приёма, включая последующую отмену',async t=>{
+test('повтор учитывает блокировки Fail2ban и при приёме, и к моменту решения',async t=>{
   const {api,sync,db}=fixture(t,{file:true});
   const other='192.0.2.2';
   const ban=(id,src_ip,event_type)=>ssh(id,{category:'firewall',src_ip,event_type});
@@ -153,7 +153,10 @@ test('повтор учитывает блокировки Fail2ban на мом�
   await preempt(()=>sync(1,[ssh(2,{count:20}),ssh(3,{src_ip:other,count:20})]));
   await sync(1,[ban(4,'192.0.2.1','fail2ban_ban'),ban(5,other,'fail2ban_unban')]);
   assert.equal((await drain(api)).recheck.completed,1);
-  assert.deepEqual(db.prepare("SELECT src_ip FROM plg_sirena_alerts WHERE rule_id='ssh_bruteforce'").all().map(r=>r.src_ip),['192.0.2.1']);
+  // other был заблокирован уже при приёме пакета, а 192.0.2.1 — к моменту решения: инцидентов нет
+  assert.deepEqual(db.prepare("SELECT src_ip FROM plg_sirena_alerts WHERE rule_id='ssh_bruteforce'").all(),[]);
+  const pending=JSON.parse(db.prepare("SELECT body FROM plg_sirena_state WHERE key='fail2ban_pending'").get().body);
+  assert.equal(pending.prevented,2);
 });
 
 test('частичная группа меняет итоговый образец и создаёт ровно одно полное дело',async t=>{

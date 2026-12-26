@@ -295,6 +295,35 @@ function modalHeader(title, subtitle = '') {
   </div>`;
 }
 
+const ALERT_CLOSED = new Set(['resolved', 'false_positive', 'dismissed']);
+const BUILTIN_RULE_LABEL = {
+  ssh_bruteforce: 'Перебор паролей SSH',
+  ssh_compromise_suspected: 'Подозрение на компрометацию SSH',
+  ssh_overflow: 'Аномальный поток SSH-событий',
+  port_scan: 'Сканирование портов',
+  new_listen_port: 'Новый сетевой порт',
+  docker_exec_alert: 'Подозрительный exec в контейнере',
+  docker_access_changed: 'Изменение доступа Docker',
+  docker_restart_burst: 'Шквал перезапусков контейнеров',
+  cron_suspicious_exec: 'Подозрительная задача cron',
+  suspicious_exec: 'Подозрительный процесс',
+  kernel_critical: 'Критическая ошибка ядра',
+  fim_critical: 'Изменение критичного файла',
+  malware_detected: 'Обнаружена вредоносная программа',
+  user_privilege_change: 'Изменение привилегий пользователя',
+  behavior: 'Аномалия поведения',
+  firewall_flood: 'Шквал сетевых отброшенных пакетов',
+  dns_security: 'Угроза DNS',
+  waf_attack: 'Атака на веб-приложение',
+  wp_bruteforce: 'Перебор WordPress',
+  wp_webshell_upload: 'Загрузка веб-шелла WordPress',
+  mail_bruteforce: 'Перебор почтовых учётных данных',
+  ftp_bruteforce: 'Перебор FTP',
+  db_bruteforce: 'Перебор базы данных',
+  pam_bruteforce: 'Перебор PAM',
+  vpn_probe_or_bruteforce: 'Разведка или перебор VPN',
+};
+
 const INPUT_CLS = 'w-full rounded-lg border border-line bg-paper px-3 py-2 text-sm text-ink';
 const BTN = 'min-h-10 inline-flex items-center gap-1.5 rounded-lg border border-line bg-soft px-3 text-xs text-ink btn-press disabled:opacity-50';
 const BTN_PRIMARY = 'min-h-10 inline-flex items-center gap-1.5 rounded-lg bg-brand px-3 text-xs font-bold text-on-accent btn-press disabled:opacity-50';
@@ -563,6 +592,7 @@ const SECTIONS = [
   { id: 'sources', label: 'Источники' },
   { id: 'nodes', label: 'Ноды' },
   { id: 'ports', label: 'Порты' },
+  { id: 'fail2ban', label: 'Fail2ban' },
   { id: 'response', label: 'Реагирование' },
 ];
 
@@ -668,8 +698,8 @@ export function mount(container, ctx) {
 
   const alertsState = {
     alerts: [], total: 0, counts: { open: 0, ack: 0, investigating: 0, contained: 0, resolved: 0, false_positive: 0 }, loaded: false,
-    sshSummary: null, request: 0,
-    filter: { status: 'open', severity: '', server_id: '', offset: 0 },
+    sshSummary: null, request: 0, groups: [], maxId: 0, f2bSummary: null,
+    filter: { status: 'open', severity: '', server_id: '', rule_id: '', q: '', idle_hours: '', offset: 0 },
   };
   const portsState = {
     ports: [],
@@ -678,6 +708,8 @@ export function mount(container, ctx) {
     filter: { server_id: '', protocol: '', classification: '', q: '' },
   };
   let fail2banNodes = [];
+  let fail2banTotals = null;
+  const fail2banView = { q: '', checkAll: null };
   let hygieneNodes = [];
   let customRules = [];
   let automationRequest = 0;
@@ -700,6 +732,7 @@ export function mount(container, ctx) {
   const modals = {
     automation: null, blocks: null, event: null, blockIp: null, logs: null, install: null, exclusion: null, mass: null,
     caseDetail: null, newCase: null, linkToCase: null, fail2ban: null, hygiene: null, pivot: null, rule: null, baseline: null,
+    closeAlerts: null,
   };
   let logsData = { loading: false, text: '', nodeId: null };
 
@@ -709,12 +742,14 @@ export function mount(container, ctx) {
     modals.blocks = null;
     modals.event = null; modals.blockIp = null; modals.logs = null; modals.install = null; modals.exclusion = null; modals.mass = null;
     modals.caseDetail = null; modals.newCase = null; modals.linkToCase = null; modals.fail2ban = null; modals.hygiene = null; modals.pivot = null; modals.rule = null; modals.baseline = null;
+    modals.closeAlerts = null;
   }
 
   function hasOpenModal() {
     return Boolean(
       modals.automation || modals.blocks || modals.event || modals.blockIp || modals.logs || modals.install || modals.exclusion || modals.mass
       || modals.caseDetail || modals.newCase || modals.linkToCase || modals.fail2ban || modals.hygiene || modals.pivot || modals.rule || modals.baseline
+      || modals.closeAlerts
     );
   }
 
@@ -844,6 +879,11 @@ export function mount(container, ctx) {
         if (sources.view === 'archives') await loadArchives();
       } else if (section === 'ports') {
         await loadPorts();
+      } else if (section === 'fail2ban') {
+        const f2b = await apiFetch(ctx, '/fail2ban');
+        if (stale()) return;
+        fail2banNodes = Array.isArray(f2b?.nodes) ? f2b.nodes : [];
+        fail2banTotals = f2b?.totals || null;
       } else if (section === 'nodes') {
         const [data, f2b, hyg] = await Promise.all([
           apiFetch(ctx, '/nodes'),
@@ -854,6 +894,7 @@ export function mount(container, ctx) {
         nodes = Array.isArray(data?.nodes) ? data.nodes : [];
         windows = data?.windows || [];
         fail2banNodes = Array.isArray(f2b?.nodes) ? f2b.nodes : [];
+        fail2banTotals = f2b?.totals || null;
         hygieneNodes = Array.isArray(hyg?.nodes) ? hyg.nodes : [];
       } else if (section === 'response') {
         await Promise.all([loadBlocks(), loadExclusions(), loadSettings(), loadRules(), loadAutomation()]);
@@ -945,6 +986,10 @@ export function mount(container, ctx) {
     if (f.status && f.status !== 'all') params.set('status', f.status);
     if (f.severity) params.set('severity', f.severity);
     if (f.server_id) params.set('server_id', f.server_id);
+    if (f.rule_id) params.set('rule_id', f.rule_id);
+    if (f.q) params.set('q', f.q);
+    if (f.idle_hours) params.set('idle_hours', f.idle_hours);
+    params.set('groups', '1');
     params.set('limit', String(PAGE_SIZE));
     params.set('offset', String(f.offset));
     const data = await apiFetch(ctx, `/alerts?${params.toString()}`);
@@ -962,6 +1007,19 @@ export function mount(container, ctx) {
       };
     }
     alertsState.sshSummary = data?.ssh_summary && num(data.ssh_summary.alerts) > 0 ? data.ssh_summary : null;
+    alertsState.groups = Array.isArray(data?.groups) ? data.groups : [];
+    alertsState.maxId = num(data?.max_id);
+    alertsState.closable = num(data?.closable);
+    // Запоминаем фильтр загруженной выборки: массовое закрытие не должно
+    // захватывать инциденты, попавшие под позднее изменённые поля фильтра.
+    alertsState.loadedFilter = { max_id: num(data?.max_id) || 1 };
+    if (f.status && f.status !== 'all') alertsState.loadedFilter.status = f.status;
+    if (f.severity) alertsState.loadedFilter.severity = f.severity;
+    if (f.server_id) alertsState.loadedFilter.server_id = Number(f.server_id);
+    if (f.rule_id) alertsState.loadedFilter.rule_id = f.rule_id;
+    if (f.q) alertsState.loadedFilter.q = f.q;
+    if (f.idle_hours) alertsState.loadedFilter.idle_hours = Number(f.idle_hours);
+    alertsState.f2bSummary = data?.fail2ban_summary || null;
     alertsState.loaded = true;
   }
 
@@ -1076,7 +1134,7 @@ export function mount(container, ctx) {
       overview: 'Безопасность серверов', security: 'Центр безопасности', analytics: 'Аналитика',
       alerts: 'Инциденты безопасности', events: 'Лента событий', ports: 'Порты нод',
       nodes: 'Серверы и агенты', response: 'Реагирование и правила',
-      entities: 'Объекты', rules:'Правила обнаружения', sources:'Источники и хранение',
+      entities: 'Объекты', rules:'Правила обнаружения', sources:'Источники и хранение', fail2ban:'Fail2ban на нодах',
     };
     let primary = '';
     if (!ctx.readOnly) {
@@ -1085,7 +1143,7 @@ export function mount(container, ctx) {
       if (section === 'ports') primary = `<button type="button" data-ports-scan-all class="${BTN_PRIMARY}" ${isBusy('ports-scan') ? 'disabled' : ''}>${isBusy('ports-scan') ? 'Сканирование…' : 'Сканировать все ноды'}</button>`;
       if (section === 'nodes' && nodes.length) primary = `<button type="button" data-hygiene-scan-all class="${BTN_PRIMARY}" ${isBusy('hygiene-all') ? 'disabled' : ''}>${isBusy('hygiene-all') ? 'Проверка…' : 'Аудит Linux'}</button>`;
     }
-    const infrastructure = [['sources','Источники'],['nodes','Ноды'],['ports','Порты']];
+    const infrastructure = [['sources','Источники'],['nodes','Ноды'],['ports','Порты'],['fail2ban','Fail2ban']];
     const subnav = infrastructure.some(([id])=>id===section)
       ? `<nav class="sv-wrap" aria-label="Инфраструктура">${infrastructure.map(([id,name])=>
         `<button class="${section===id?BTN_PRIMARY:BTN}" type="button" data-nav="${id}" ${section===id?'aria-current="page"':''}>${name}</button>`).join('')}</nav>`
@@ -3720,6 +3778,33 @@ export function mount(container, ctx) {
     const sevOptions = ['<option value="">Любая критичность</option>']
       .concat(Object.keys(SEV_LABEL).map((s) => `<option value="${s}" ${f.severity === s ? 'selected' : ''}>${esc(SEV_LABEL[s])}</option>`)).join('');
 
+    const f2bInactive = isAdmin() && alertsState.f2bSummary && num(alertsState.f2bSummary.inactive) > 0
+      ? `<div class="text-xs text-muted flex items-center gap-1 flex-wrap">Fail2ban не защищает нод: <span class="font-mono tabular-nums text-warn">${fmtNum(alertsState.f2bSummary.inactive)}</span> · <button type="button" data-nav="fail2ban" class="sv-link">Открыть Fail2ban →</button></div>`
+      : '';
+
+    const ruleLabel = (ruleId, sample = '') => {
+      return BUILTIN_RULE_LABEL[ruleId] || sample || ruleId;
+    };
+    const groupsBlock = alertsState.groups.length
+      ? `<div class="bg-card border border-line rounded-2xl p-4 space-y-2">
+        <div class="text-sm font-semibold text-ink">Группы по правилам</div>
+        <div class="space-y-2">${alertsState.groups.map((g) => `<div class="flex items-center justify-between gap-2 flex-wrap border border-line rounded-xl px-3 py-2">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-sm font-medium text-ink break-all">${esc(ruleLabel(g.rule_id, g.label))}</span>
+              <span class="text-xs text-faint font-mono">${esc(g.rule_id)}</span>
+            </div>
+            <div class="text-xs text-muted mt-0.5">Инцидентов: <span class="font-mono tabular-nums">${fmtNum(g.count)}</span>${num(g.critical) ? ` · критических: <span class="font-mono tabular-nums text-bad">${fmtNum(g.critical)}</span>` : ''} · IP: <span class="font-mono tabular-nums">${fmtNum(g.ips)}</span> · нод: <span class="font-mono tabular-nums">${fmtNum(g.servers)}</span></div>
+          </div>
+          <div class="flex items-center gap-2 flex-wrap shrink-0">
+            <button type="button" data-group-show="${esc(g.rule_id)}" class="${BTN}">Показать</button>
+            ${ctx.readOnly || !num(g.closable ?? g.count) ? '' : `<button type="button" data-group-close="${esc(g.rule_id)}" class="${BTN}">Закрыть группу</button>`}
+            ${isAdmin() ? `<button type="button" data-group-exclude="${esc(g.rule_id)}" class="${BTN}">Исключить</button>` : ''}
+          </div>
+        </div>`).join('')}</div>
+      </div>`
+      : '';
+
     const sshBar = isAdmin() && f.status === 'open' && alertsState.sshSummary
       ? `<div class="bg-card border border-line rounded-2xl p-4 flex items-center gap-3 flex-wrap" style="border-left:3px solid var(--color-warn);">
         <div class="min-w-0 flex-1">
@@ -3731,15 +3816,21 @@ export function mount(container, ctx) {
       : '';
 
     const selCount = selectedAlerts.size;
-    const selBar = isAdmin() && selCount > 0
+    const selectableOnPage = alertsState.alerts.filter((a) => !ALERT_CLOSED.has(String(a.status))).map((a) => Number(a.id));
+    const allPageSelected = selectableOnPage.length > 0 && selectableOnPage.every((id) => selectedAlerts.has(id));
+    const selBar = !ctx.readOnly && selectableOnPage.length
       ? `<div class="bg-card border border-line rounded-2xl p-3 flex items-center gap-2 flex-wrap">
-        <span class="text-sm text-ink">Выбрано: <span class="font-mono tabular-nums">${fmtNum(selCount)}</span></span>
-        <button type="button" data-respond-selected class="${BTN_BAD}">${icon('ban', 'h-4 w-4')}Реагировать и закрыть</button>
-        <button type="button" data-bulk-resolve-selected class="${BTN}">Закрыть без реагирования</button>
-        <button type="button" data-alerts-clear-selection class="${BTN}">Снять выбор</button>
+        <button type="button" data-alerts-select-page="${allPageSelected ? '0' : '1'}" class="${BTN}">${allPageSelected ? 'Снять выбор страницы' : 'Выбрать все на странице'}</button>
+        ${selCount ? `<span class="text-sm text-ink">Выбрано: <span class="font-mono tabular-nums">${fmtNum(selCount)}</span></span>
+        ${isAdmin() && alertsState.alerts.some((a) => selectedAlerts.has(Number(a.id)) && a.rule_id === 'ssh_bruteforce' && a.src_ip && isLinux(a))
+          ? `<button type="button" data-respond-selected class="${BTN_BAD}">${icon('ban', 'h-4 w-4')}Реагировать и закрыть</button>` : ''}
+        <button type="button" data-bulk-resolve-selected class="${BTN}">Закрыть выбранные</button>
+        <button type="button" data-alerts-clear-selection class="${BTN}">Снять выбор</button>` : ''}
       </div>`
       : '';
 
+    const idleOptions = [['', 'Без новых событий: любые'], ['24', '24 часа'], ['168', '7 дней']]
+      .map(([v, label]) => `<option value="${v}" ${String(f.idle_hours) === v ? 'selected' : ''}>${label}</option>`).join('');
     const filterBar = `<div class="flex items-center gap-2 flex-wrap">
       ${pill('open', 'Открытые', c.open)}
       ${pill('investigating', 'Расследование', c.investigating || 0)}
@@ -3750,7 +3841,10 @@ export function mount(container, ctx) {
       ${pill('all', 'Все', null)}
       <select aria-label="Критичность" data-af="severity" class="${INPUT_CLS}" style="width:auto;max-width:100%">${sevOptions}</select>
       <select aria-label="Сервер" data-af="server_id" class="${INPUT_CLS}" style="width:auto;max-width:100%">${nodeOptions}</select>
-      ${ctx.readOnly ? '' : `<button type="button" data-alerts-resolve-all class="${BTN}" ${c.open === 0 ? 'disabled' : ''}>Отметить открытые как решённые</button>`}
+      <select aria-label="Без новых событий" data-af="idle_hours" class="${INPUT_CLS}" style="width:auto;max-width:100%">${idleOptions}</select>
+      <input type="search" data-afq value="${esc(f.q || '')}" maxlength="200" placeholder="Поиск: заголовок, IP, пользователь, нода" aria-label="Поиск инцидентов" class="${INPUT_CLS}" style="max-width:16rem" />
+      ${f.rule_id ? `<span class="inline-flex items-center gap-1 rounded-lg bg-info-soft text-info px-2 py-1 text-xs">Правило: <span class="font-mono">${esc(f.rule_id)}</span><button type="button" data-alerts-clear-rule class="btn-press" aria-label="Сбросить фильтр правила">×</button></span>` : ''}
+      ${ctx.readOnly || ALERT_CLOSED.has(String(f.status)) ? '' : `<button type="button" data-alerts-close-found class="${BTN}" ${!alertsState.closable ? 'disabled' : ''}>Закрыть найденные (${fmtNum(alertsState.closable)})</button>`}
     </div>`;
 
     const card = (a) => {
@@ -3759,12 +3853,13 @@ export function mount(container, ctx) {
       const sevColor = { critical: 'var(--color-bad)', high: 'var(--color-warn)', medium: 'var(--color-info)', low: 'var(--color-faint)', info: 'var(--color-faint)' }[String(a.severity || 'info').toLowerCase()] || 'var(--color-faint)';
       const actions = [];
       const responseActions = [];
-      const canRespond = isAdmin() && isLinux(a) && a.rule_id === 'ssh_bruteforce' && a.src_ip && a.status !== 'resolved';
+      const closed = ALERT_CLOSED.has(String(a.status));
+      const canRespond = isAdmin() && isLinux(a) && a.rule_id === 'ssh_bruteforce' && a.src_ip && !closed;
       if (!ctx.readOnly) {
         if (canRespond) responseActions.push(`<button type="button" data-alert-respond="${Number(a.id)}" class="${BTN_BAD}">${icon('ban', 'h-4 w-4')}Заблокировать и закрыть</button>`);
         if (a.status === 'open') actions.push(`<button type="button" data-alert-ack="${Number(a.id)}" class="${BTN}">В работу</button>`);
-        if (a.status !== 'resolved') actions.push(`<button type="button" data-alert-resolve="${Number(a.id)}" class="${BTN}">Решён</button>`);
-        if (a.status === 'resolved') actions.push(`<button type="button" data-alert-reopen="${Number(a.id)}" class="${BTN}">Переоткрыть</button>`);
+        if (!closed) actions.push(`<button type="button" data-alert-resolve="${Number(a.id)}" class="${BTN}">Решён</button>`);
+        if (closed) actions.push(`<button type="button" data-alert-reopen="${Number(a.id)}" class="${BTN}">Переоткрыть</button>`);
       }
       if (isAdmin() && isLinux(a)) {
         if (a.src_ip && !blocked) responseActions.push(`<button type="button" data-block-ip="${esc(a.src_ip)}" data-block-server="${Number(a.server_id)}" class="${BTN_BAD}">${icon('ban', 'h-4 w-4')}Заблокировать IP</button>`);
@@ -3782,13 +3877,14 @@ export function mount(container, ctx) {
 
       return `<div class="bg-card border border-line rounded-2xl p-4" style="border-left:3px solid ${sevColor};">
         <div class="flex items-center gap-2 flex-wrap">
-          ${!ctx.readOnly && canRespond ? `<input type="checkbox" data-alert-select="${Number(a.id)}" ${selectedAlerts.has(Number(a.id)) ? 'checked' : ''} class="w-4 h-4 shrink-0" aria-label="Выбрать инцидент" />` : ''}
+          ${!ctx.readOnly && !closed ? `<input type="checkbox" data-alert-select="${Number(a.id)}" ${selectedAlerts.has(Number(a.id)) ? 'checked' : ''} class="w-4 h-4 shrink-0" aria-label="Выбрать инцидент" />` : ''}
           ${sevBadge(a.severity)} ${svOrigin(a)}
           <span class="text-sm font-semibold text-ink">#${num(a.id)} · ${esc(a.title || 'Инцидент')}</span>
           <span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium ${ALERT_STATUS_CLASS[a.status] || 'bg-soft text-muted'}">${esc(ALERT_STATUS_LABEL[a.status] || a.status || '')}</span>
           ${a.is_manual ? '<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium bg-accent-soft text-accent">Ручной</span>' : ''}
           ${mitre ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium bg-warn-soft text-warn font-mono">${esc(mitre)}</span>` : ''}
           ${blocked ? '<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium bg-bad-soft text-bad">IP заблокирован</span>' : ''}
+          ${a.rule_id === 'ssh_bruteforce' && a.fail2ban ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium ${{ banned: 'bg-ok-soft text-ok', clear: 'bg-warn-soft text-warn', absent: 'bg-soft text-faint', unknown: 'bg-soft text-muted' }[a.fail2ban] || 'bg-soft text-muted'}">${{ banned: 'Fail2ban: забанен', clear: 'Fail2ban: не забанен', absent: 'Fail2ban: нет', unknown: 'Fail2ban: неизвестно' }[a.fail2ban] || 'Fail2ban'}</span>` : ''}
           ${a.notified_tg || a.telegram_sent || a.notified ? '<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium bg-info-soft text-info">Telegram</span>' : ''}
           ${Array.isArray(a.tags) ? a.tags.slice(0, 4).map((t) => `<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs bg-soft text-muted">#${esc(t)}</span>`).join('') : ''}
         </div>
@@ -3818,6 +3914,8 @@ export function mount(container, ctx) {
       : `<div class="space-y-3">${alertsState.alerts.map(card).join('')}</div>`;
 
     return `<div class="space-y-4">
+      ${f2bInactive}
+      ${groupsBlock}
       ${sshBar}
       ${selBar}
       ${filterBar}
@@ -3838,6 +3936,107 @@ export function mount(container, ctx) {
   }
 
   // ---------- Порты нод ----------
+
+  // ---------- Fail2ban (флот) ----------
+
+  const F2B_STATE_LABEL = {
+    active: 'Активен', not_installed: 'Не установлен', stopped: 'Остановлен',
+    no_ssh_jail: 'Нет SSH jail', not_checked: 'Не проверен',
+  };
+  const F2B_STATE_CLASS = {
+    active: 'bg-ok-soft text-ok', not_installed: 'bg-soft text-faint', stopped: 'bg-warn-soft text-warn',
+    no_ssh_jail: 'bg-warn-soft text-warn', not_checked: 'bg-soft text-muted',
+  };
+
+  function renderFail2banSection() {
+    const t = fail2banTotals || {};
+    const cards = `<div class="grid grid-cols-2 lg:grid-cols-3 rounded-xl overflow-hidden border border-line" style="background:var(--color-line);gap:1px">
+      ${statCard('Активен', fmtNum(t.active ?? 0), 'нод с рабочим SSH jail', 'shield', 'text-ok')}
+      ${statCard('Не установлен', fmtNum(t.not_installed ?? 0), '', 'x', 'text-faint')}
+      ${statCard('Остановлен', fmtNum(t.stopped ?? 0), '', 'activity', 'text-warn')}
+      ${statCard('Нет SSH jail', fmtNum(t.no_ssh_jail ?? 0), '', 'shield', 'text-warn')}
+      ${statCard('Забанено сейчас', fmtNum(t.banned_now ?? 0), 'по всем нодам', 'ban', 'text-bad')}
+      ${statCard('Предотвращено инцидентов', fmtNum(t.prevented ?? 0), 'Fail2ban заблокировал адрес раньше порога', 'shield', 'text-info')}
+    </div>
+    ${num(t.not_checked) || num(t.errors) ? `<div class="text-xs text-muted mt-1">Не проверено нод: <span class="font-mono tabular-nums">${fmtNum(t.not_checked ?? 0)}</span>${num(t.errors) ? ` · ошибок проверки: <span class="font-mono tabular-nums text-warn">${fmtNum(t.errors)}</span>` : ''}</div>` : ''}`;
+
+    const row = (n) => {
+      const sid = Number(n.server_id);
+      const stateCls = F2B_STATE_CLASS[n.state] || 'bg-soft text-muted';
+      const busyKey = `f2b-${sid}`;
+      const cfg = [];
+      if (n.managed) {
+        if (n.maxretry != null) cfg.push(`maxretry ${esc(String(n.maxretry))}`);
+        if (n.findtime != null) cfg.push(`findtime ${esc(String(n.findtime))}с`);
+        if (n.bantime != null) cfg.push(`bantime ${esc(String(n.bantime))}с`);
+      }
+      const check = n.last_checked_at
+        ? `${fmtTimeShort(n.last_checked_at)}${n.age_sec != null && n.age_sec > 600 ? ' · устарело' : ''}`
+        : 'никогда';
+      return `<div class="bg-card border border-line rounded-2xl p-4" style="border-left:3px solid ${n.state === 'active' ? 'var(--color-ok)' : n.state === 'stopped' || n.state === 'no_ssh_jail' ? 'var(--color-warn)' : 'var(--color-faint)'};">
+        <div class="flex items-center gap-2 flex-wrap">
+          <span class="text-sm font-semibold text-ink">${esc(n.name || `#${sid}`)}</span>
+          <span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium ${stateCls}">${esc(F2B_STATE_LABEL[n.state] || n.state || 'Неизвестно')}</span>
+          ${n.managed ? '<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium bg-info-soft text-info">Управляется Сиреной</span>' : ''}
+          ${n.partial ? '<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium bg-warn-soft text-warn">Список банов неполный</span>' : ''}
+          ${n.version ? `<span class="text-xs text-faint font-mono">${esc(n.version)}</span>` : ''}
+        </div>
+        ${n.reason ? `<div class="mt-1 text-xs text-warn">${esc(n.reason)}</div>` : ''}
+        <div class="mt-2 flex items-center gap-3 flex-wrap text-xs text-faint">
+          ${cfg.length ? `<span>${cfg.join(' · ')}</span>` : ''}
+          <span>Забанено: <span class="font-mono tabular-nums text-muted">${fmtNum(n.banned_now)}</span> сейчас · <span class="font-mono tabular-nums text-muted">${fmtNum(n.banned_total)}</span> всего</span>
+          <span>Проверка: <span class="text-muted">${esc(check)}</span></span>
+        </div>
+        ${n.last_error ? `<div class="mt-1 text-xs text-bad break-words">${esc(n.last_error)}</div>` : ''}
+        ${ctx.readOnly ? '' : `<div class="mt-3 flex items-center gap-2 flex-wrap">
+          <button type="button" data-f2b-refresh="${sid}" class="${BTN}" ${isBusy(busyKey) ? 'disabled' : ''}>${isBusy(busyKey) ? 'Проверка…' : 'Проверить'}</button>
+          <button type="button" data-node-fail2ban="${sid}" class="${BTN_PRIMARY}">${n.installed ? 'Настроить' : 'Установить'}</button>
+        </div>`}
+      </div>`;
+    };
+
+    const term = String(fail2banView.q || '').trim().toLowerCase();
+    const allBans = fail2banNodes.flatMap((n) => (Array.isArray(n.bans) ? n.bans : []));
+    const bans = term
+      ? allBans.filter((b) => String(b.ip).includes(term) || String(b.jail).toLowerCase().includes(term) || String(b.server_name || '').toLowerCase().includes(term))
+      : allBans;
+    const anyPartial = fail2banNodes.some((n) => n.partial);
+    const bansHtml = `<div class="bg-card border border-line rounded-2xl p-4 space-y-3">
+      <div class="flex items-center justify-between gap-2 flex-wrap">
+        <div class="text-sm font-semibold text-ink">Заблокированные адреса <span class="font-mono tabular-nums text-muted">(${fmtNum(allBans.length)})</span></div>
+        <input type="search" data-f2b-search value="${esc(fail2banView.q)}" placeholder="Поиск по IP, jail или ноде" class="${INPUT_CLS}" style="max-width:16rem" aria-label="Поиск заблокированных адресов" />
+      </div>
+      ${anyPartial ? '<div class="text-xs text-warn">Список банов получен не полностью: на части нод забанено больше адресов, чем передаёт Fail2ban (не более 200 на jail).</div>' : ''}
+      <div class="space-y-2" style="max-height:20rem;overflow:auto">
+        ${bans.length === 0 ? `<div class="text-xs text-faint">${term ? 'Ничего не найдено' : 'Забаненных адресов нет'}</div>` : bans.map((b) => `<div class="flex items-center justify-between gap-2 flex-wrap border border-line rounded-xl px-3 py-2">
+          <div class="min-w-0 flex items-center gap-2 flex-wrap">
+            <span class="font-mono text-xs text-ink">${esc(b.ip)}</span>
+            <span class="text-xs text-faint">jail <span class="font-mono">${esc(b.jail)}</span> · ${esc(b.server_name || nodeName(b.server_id))}</span>
+          </div>
+          ${ctx.readOnly ? '' : `<button type="button" data-f2b-unban="${esc(b.ip)}" data-f2b-jail="${esc(b.jail)}" data-f2b-server="${Number(b.server_id)}" class="${BTN}">Разблокировать</button>`}
+        </div>`).join('')}
+      </div>
+    </div>`;
+
+    const checkAll = fail2banView.checkAll;
+    const checkBar = checkAll
+      ? `<div class="bg-info-soft text-info rounded-xl p-3 text-sm">Проверка нод: ${fmtNum(checkAll.done)} из ${fmtNum(checkAll.total)}${checkAll.errors ? `, ошибок: ${fmtNum(checkAll.errors)}` : ''}…</div>`
+      : '';
+
+    return `<div class="space-y-4">
+      ${loadError ? `<div class="bg-bad-soft text-bad rounded-xl p-3 text-sm">${esc(loadError)}</div>` : ''}
+      ${cards}
+      ${ctx.readOnly ? '' : `<div class="flex items-center gap-2 flex-wrap">
+        <button type="button" data-f2b-check-all class="${BTN}" ${checkAll || !fail2banNodes.length ? 'disabled' : ''}>${checkAll ? 'Проверка…' : 'Проверить все'}</button>
+        <span class="text-xs text-faint">Проверки выполняются по очереди, ошибка одной ноды не останавливает остальные</span>
+      </div>`}
+      ${checkBar}
+      <div class="space-y-3">
+        ${fail2banNodes.length === 0 ? '<div class="bg-card border border-line rounded-2xl p-6 text-center text-sm text-muted">Ноды не найдены</div>' : fail2banNodes.map(row).join('')}
+      </div>
+      ${bansHtml}
+    </div>`;
+  }
 
   function renderPorts() {
     const f = portsState.filter;
@@ -3949,7 +4148,7 @@ export function mount(container, ctx) {
           ${n.installed && n.auditd_mode ? pill(({active:'auditd активен',fallback:'Выборка /proc',disabled:'Сбор процессов отключён'})[n.auditd_mode] || 'auditd · нет данных',n.auditd_mode==='active'?'ok':'muted') : ''}
           ${n.installed && n.firewall_backend ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 font-medium bg-info-soft text-info">${esc(n.firewall_backend)}</span>` : ''}
           ${n.installed && n.agent_version ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 font-medium bg-soft text-muted font-mono">v${esc(n.agent_version)}</span>` : ''}
-          ${f2b ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 font-medium ${f2b.running ? 'bg-ok-soft text-ok' : f2b.installed ? 'bg-warn-soft text-warn' : 'bg-soft text-faint'}">Fail2ban: ${f2b.running ? `активен (${fmtNum(f2b.banned_total)})` : f2b.installed ? 'остановлен' : 'нет'}</span>` : ''}
+          ${f2b ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 font-medium ${f2b.running ? 'bg-ok-soft text-ok' : f2b.installed ? 'bg-warn-soft text-warn' : 'bg-soft text-faint'}">Fail2ban: ${f2b.running ? `активен (${fmtNum(f2b.banned_now ?? f2b.banned_total ?? 0)})` : f2b.installed ? 'остановлен' : 'нет'}</span>` : ''}
           ${hyg?.score != null ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 font-medium font-mono tabular-nums ${hygTone}">Гигиена: ${num(hyg.score)}/${num(hyg.max_score, 100)}</span>` : ''}
           ${modules.length ? disclosure(container, 'modules-' + Number(n.server_id), 'Модули', `
             <div class="flex flex-wrap gap-2">
@@ -4354,11 +4553,13 @@ export function mount(container, ctx) {
             <span class="text-sm font-medium text-ink">${esc(ex.name)}</span>
             <span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium ${ex.enabled ? 'bg-ok-soft text-ok' : 'bg-soft text-faint'}">${ex.enabled ? 'Активно' : 'Выкл'}</span>
             <span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium bg-info-soft text-info">${esc(actLabel)}</span>
+            ${ex.expires_at ? `<span class="inline-flex items-center rounded-lg px-2 py-0.5 text-xs font-medium ${Date.parse(ex.expires_at) <= Date.now() ? 'bg-bad-soft text-bad' : 'bg-soft text-muted'}">${Date.parse(ex.expires_at) <= Date.now() ? 'Истекло' : 'до ' + fmtTimeShort(ex.expires_at)}</span>` : ''}
             <span class="text-xs text-faint font-mono tabular-nums">срабатываний: ${fmtNum(ex.hit_count)}</span>
           </div>
           <div class="mt-1 text-xs text-muted break-all">${esc(conds.join(' · '))}</div>
         </div>
         ${ctx.readOnly ? '' : `<div class="flex items-center gap-2">
+          <button type="button" data-ex-edit="${Number(ex.id)}" class="${BTN}">Изменить</button>
           <button type="button" data-ex-toggle="${Number(ex.id)}" data-ex-enabled="${ex.enabled ? 1 : 0}" class="${BTN}">${ex.enabled ? 'Выкл' : 'Вкл'}</button>
           <button type="button" data-ex-delete="${Number(ex.id)}" class="${BTN_BAD}">${icon('trash', 'h-4 w-4')}</button>
         </div>`}
@@ -4415,6 +4616,10 @@ export function mount(container, ctx) {
       <label class="flex items-center gap-2 text-sm text-ink cursor-pointer">
         <input data-st="ignore_panel_ssh" type="checkbox" ${st.ignore_panel_ssh !== false && st.ignore_panel_ssh !== 0 ? 'checked' : ''} class="w-4 h-4" />
         Игнорировать служебный SSH-трафик самой панели
+      </label>
+      <label class="flex items-center gap-2 text-sm text-ink cursor-pointer">
+        <input data-st="fail2ban_autoclose" type="checkbox" ${st.fail2ban_autoclose !== false && st.fail2ban_autoclose !== 0 ? 'checked' : ''} class="w-4 h-4" />
+        Автоматически закрывать инциденты перебора SSH после блокировки Fail2ban
       </label>
       <label class="space-y-1 block">
         <span class="text-xs text-muted">Белый список IP (по одному на строку)</span>
@@ -4631,16 +4836,66 @@ export function mount(container, ctx) {
     `, { maxWidth: '28rem' });
   }
 
+  function exclusionSubnet(ip) {
+    if (!ip) return '';
+    if (ip.includes('/')) return ip;
+    // Сервер нормализует адрес к границе сети.
+    return ip + (ip.includes(':') ? '/64' : '/24');
+  }
+
+  function readExclusionForm() {
+    const read = (k) => String(container.querySelector(`[data-exm="${k}"]`)?.value || '').trim();
+    return {
+      name: read('name'), action: read('action') || 'suppress_alerts',
+      server_id: read('server_id'), rule_id: read('rule_id'), category: read('category'),
+      event_type: read('event_type'), src_ip: read('src_ip'), username: read('username'),
+      process_name: read('process_name'), cmdline_contains: read('cmdline_contains'),
+      file_path_contains: read('file_path_contains'), title_contains: read('title_contains'),
+      expires_days: read('expires_days'),
+    };
+  }
+
   function renderExclusionModal() {
     const m = modals.exclusion;
     if (!m) return '';
+    const editing = !!m.id;
     const nodeOptions = [`<option value="" ${!m.server_id ? 'selected' : ''}>Все ноды</option>`]
       .concat(nodes.map((n) => `<option value="${Number(n.server_id)}" ${Number(m.server_id) === Number(n.server_id) ? 'selected' : ''}>${esc(n.name || n.host || `#${n.server_id}`)}</option>`)).join('');
     const catOptions = [`<option value="">Любая категория</option>`]
       .concat(Object.entries(CAT_LABEL).map(([k, v]) => `<option value="${k}" ${m.category === k ? 'selected' : ''}>${esc(v)}</option>`)).join('');
+    const ruleOptions = ['<option value="">Любое правило</option>']
+      .concat(Object.entries(BUILTIN_RULE_LABEL).map(([k, v]) => `<option value="${k}" ${m.rule_id === k ? 'selected' : ''}>${esc(v)}</option>`))
+      .concat(customRules.map((r) => {
+        const id = 'custom_' + Number(r.id);
+        return `<option value="${id}" ${m.rule_id === id ? 'selected' : ''}>${esc(r.name || id)}</option>`;
+      }));
+    if (m.rule_id && !Object.hasOwn(BUILTIN_RULE_LABEL, m.rule_id) && !customRules.some((r) => 'custom_' + Number(r.id) === m.rule_id)) {
+      ruleOptions.push(`<option value="${esc(m.rule_id)}" selected>${esc(m.rule_id)}</option>`);
+    }
+    const expiryChoices = [['', 'Бессрочно'], ['1', '1 день'], ['7', '7 дней'], ['30', '30 дней'], ['90', '90 дней']];
+    if (m.expires_days && !expiryChoices.some(([v]) => v === String(m.expires_days))) {
+      expiryChoices.push([String(m.expires_days), `${m.expires_days} дн.`]);
+    }
+    const expiryOptions = expiryChoices.map(([v, label]) => `<option value="${v}" ${String(m.expires_days ?? '') === v ? 'selected' : ''}>${label}</option>`).join('');
+    const presets = m.preset?.ip || m.preset?.rule_id ? `<div class="space-y-1">
+      <span class="text-xs text-muted">Область исключения</span>
+      <div class="flex items-center gap-2 flex-wrap">
+        ${m.preset.ip ? `<button type="button" data-exm-preset="ip" class="${BTN}">Этот адрес</button>
+        <button type="button" data-exm-preset="subnet" class="${BTN}">Подсеть ${m.preset.ip.includes(':') ? '/64' : '/24'}</button>` : ''}
+        ${m.preset.rule_id ? `<button type="button" data-exm-preset="rule_server" class="${BTN}">Это правило на сервере</button>
+        <button type="button" data-exm-preset="exact" class="${BTN}">Точно такой же</button>` : ''}
+      </div>
+    </div>` : '';
+    const broad = (m.rule_id || m.category) && !m.src_ip && !m.server_id
+      ? '<div class="bg-warn-soft text-warn rounded-xl p-3 text-xs">Широкое исключение: задано только правило или категория без адреса и ноды — оно скроет совпадения на всех серверах.</div>'
+      : '';
+    const preview = m.preview
+      ? `<div class="text-xs ${num(m.preview.matches) ? 'text-warn' : 'text-muted'}">Закроет открытых инцидентов: <span class="font-mono tabular-nums">${fmtNum(m.preview.matches)}</span>${num(m.preview.critical) ? ` · критических: ${fmtNum(m.preview.critical)}` : ''}</div>`
+      : '';
     return modalShell(`
-      ${modalHeader('Добавить правило исключения', 'Легитимные действия больше не будут создавать ложные инциденты')}
+      ${modalHeader(editing ? 'Изменить правило исключения' : 'Добавить правило исключения', 'Легитимные действия больше не будут создавать ложные инциденты')}
       <div class="p-5 space-y-3" style="overflow-y:auto;">
+        ${presets}
         <label class="space-y-1 block">
           <span class="text-xs text-muted">Название правила</span>
           <input data-exm="name" value="${esc(m.name || '')}" placeholder="Например: Плановый бэкап или скрипт деплоя" class="${INPUT_CLS}" />
@@ -4662,16 +4917,16 @@ export function mount(container, ctx) {
             <select data-exm="category" class="${INPUT_CLS}">${catOptions}</select>
           </label>
           <label class="space-y-1 block">
-            <span class="text-xs text-muted">ID правила корреляции</span>
-            <input data-exm="rule_id" value="${esc(m.rule_id || '')}" placeholder="new_listen_port, docker_exec_alert…" class="${INPUT_CLS} font-mono" />
+            <span class="text-xs text-muted">Правило корреляции</span>
+            <select data-exm="rule_id" class="${INPUT_CLS}">${ruleOptions.join('')}</select>
           </label>
           <label class="space-y-1 block">
             <span class="text-xs text-muted">Тип события</span>
             <input data-exm="event_type" value="${esc(m.event_type || '')}" placeholder="listen_added, sudo_exec…" class="${INPUT_CLS} font-mono" />
           </label>
           <label class="space-y-1 block">
-            <span class="text-xs text-muted">IP-адрес источника</span>
-            <input data-exm="src_ip" value="${esc(m.src_ip || '')}" placeholder="Оставьте пустым для любого IP" class="${INPUT_CLS} font-mono" />
+            <span class="text-xs text-muted">IP-адрес или подсеть (CIDR)</span>
+            <input data-exm="src_ip" value="${esc(m.src_ip || '')}" placeholder="192.0.2.10 или 192.0.2.0/24" class="${INPUT_CLS} font-mono" />
           </label>
           <label class="space-y-1 block">
             <span class="text-xs text-muted">Пользователь</span>
@@ -4694,16 +4949,57 @@ export function mount(container, ctx) {
           <span class="text-xs text-muted">Заголовок содержит</span>
           <input data-exm="title_contains" value="${esc(m.title_contains || '')}" placeholder="Подстрока в заголовке" class="${INPUT_CLS}" />
         </label>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label class="space-y-1 block">
+            <span class="text-xs text-muted">Срок действия</span>
+            <select data-exm="expires_days" class="${INPUT_CLS}">${expiryOptions}</select>
+          </label>
+        </div>
+        ${broad}
         <label class="flex items-center gap-2 text-sm text-ink cursor-pointer">
-          <input data-exm="resolve_matching" type="checkbox" checked class="w-4 h-4" />
+          <input data-exm="resolve_matching" type="checkbox" ${m.resolve_matching === false ? '' : 'checked'} class="w-4 h-4" />
           Сразу закрыть совпадающие открытые инциденты
         </label>
-        <div class="flex items-center gap-2 pt-1 flex-wrap">
-          <button type="button" data-exm-submit class="${BTN_PRIMARY}" ${isBusy('ex-save') ? 'disabled' : ''}>Сохранить исключение</button>
+      </div>
+      <div class="px-5 py-3 border-t border-line shrink-0 space-y-2">
+        ${preview}
+        <div class="flex items-center gap-2 flex-wrap">
+          <button type="button" data-exm-submit class="${BTN_PRIMARY}" ${isBusy('ex-save') ? 'disabled' : ''}>${isBusy('ex-save') ? 'Сохранение…' : 'Сохранить исключение'}</button>
+          <button type="button" data-exm-preview class="${BTN}" ${isBusy('ex-save') ? 'disabled' : ''}>Проверить</button>
           <button type="button" data-modal-close class="${BTN}">Отмена</button>
         </div>
       </div>
     `, { maxWidth: '40rem' });
+  }
+
+  function renderCloseAlertsModal() {
+    const m = modals.closeAlerts;
+    if (!m) return '';
+    const warn = [];
+    if (num(m.critical)) warn.push(`критических: ${fmtNum(m.critical)}`);
+    if (num(m.compromise)) warn.push(`подозрений на компрометацию SSH: ${fmtNum(m.compromise)}`);
+    return modalShell(`
+      ${modalHeader(m.title || 'Закрыть инциденты', `Будут закрыты только открытые инциденты выборки`)}
+      <div class="p-5 space-y-3" style="overflow-y:auto;">
+        <div class="text-sm text-ink">Инцидентов в выборке: <span class="font-mono tabular-nums font-semibold">${fmtNum(m.count)}</span></div>
+        ${warn.length ? `<div class="bg-warn-soft text-warn rounded-xl p-3 text-sm">Внимание: среди них ${warn.join(', ')}. Проверьте перед закрытием.</div>` : ''}
+        <label class="space-y-1 block">
+          <span class="text-xs text-muted">Результат</span>
+          <select data-ca="status" class="${INPUT_CLS}">
+            <option value="resolved" ${m.status !== 'false_positive' ? 'selected' : ''}>Решён</option>
+            <option value="false_positive" ${m.status === 'false_positive' ? 'selected' : ''}>Ложное срабатывание</option>
+          </select>
+        </label>
+        <label class="space-y-1 block">
+          <span class="text-xs text-muted">Комментарий (необязательно, до 1000 символов)</span>
+          <textarea data-ca="note" rows="3" maxlength="1000" class="${INPUT_CLS}" placeholder="Причина закрытия">${esc(m.note || '')}</textarea>
+        </label>
+        <div class="flex items-center gap-2 pt-1 flex-wrap">
+          <button type="button" data-ca-submit class="${BTN_PRIMARY}" ${isBusy('close-alerts') ? 'disabled' : ''}>${isBusy('close-alerts') ? 'Закрытие…' : 'Закрыть инциденты'}</button>
+          <button type="button" data-modal-close class="${BTN}">Отмена</button>
+        </div>
+      </div>
+    `, { maxWidth: '30rem' });
   }
 
   function renderMassModal() {
@@ -5441,7 +5737,7 @@ export function mount(container, ctx) {
 
   function renderModals() {
     return renderAutomationModal() + renderBlockDialog() + renderEventModal() + renderBlockIpModal() + renderLogsModal() + renderInstallModal() + renderExclusionModal() + renderMassModal()
-      + renderCaseDetailModal() + renderNewCaseModal() + renderFail2banModal() + renderHygieneModal() + renderPivotModal() + renderRuleModal() + renderBaselineModal();
+      + renderCaseDetailModal() + renderNewCaseModal() + renderFail2banModal() + renderHygieneModal() + renderPivotModal() + renderRuleModal() + renderBaselineModal() + renderCloseAlertsModal();
   }
 
   // ---------- Рендер ----------
@@ -5489,6 +5785,7 @@ export function mount(container, ctx) {
       : section === 'sources' ? renderSources()
       : section === 'alerts' ? renderAlerts()
       : section === 'ports' ? renderPorts()
+      : section === 'fail2ban' ? renderFail2banSection()
       : section === 'analytics' ? renderAnalytics()
       : section === 'nodes' ? renderNodes()
       : renderResponse();
@@ -5661,6 +5958,25 @@ export function mount(container, ctx) {
     });
   }
 
+  function alertFilterPayload(extra = {}) {
+    return { ...(alertsState.loadedFilter || { max_id: alertsState.maxId || 1 }), ...extra };
+  }
+
+  function closeWarningStats(scopeFilter = null) {
+    let critical = 0, compromise = 0;
+    for (const g of alertsState.groups) {
+      if (scopeFilter?.rule_id && g.rule_id !== scopeFilter.rule_id) continue;
+      critical += num(g.critical);
+      if (g.rule_id === 'ssh_compromise_suspected') compromise += num(g.closable ?? g.count);
+    }
+    return { critical, compromise };
+  }
+
+  function openCloseAlerts(scope) {
+    modals.closeAlerts = { status: 'resolved', note: '', ...scope };
+    render();
+  }
+
   // ---------- Обработчики событий ----------
 
   const SECURITY_SELECTOR = [
@@ -5671,14 +5987,16 @@ export function mount(container, ctx) {
     '[data-events-prev]', '[data-events-next]', '[data-events-reset]', '[data-events-clear-alert]',
     '[data-export]', '[data-event-open]', '[data-filter-ip]', '[data-filter-category]',
     '[data-alert-status]', '[data-alert-ack]', '[data-alert-resolve]', '[data-alert-reopen]', '[data-alert-exclude]',
-    '[data-alerts-resolve-all]', '[data-alerts-prev]', '[data-alerts-next]', '[data-alert-events]',
+    '[data-alerts-close-found]', '[data-alerts-clear-rule]', '[data-alerts-select-page]', '[data-ca-submit]',
+    '[data-group-show]', '[data-group-close]', '[data-group-exclude]',
+    '[data-alerts-prev]', '[data-alerts-next]', '[data-alert-events]',
     '[data-block-ip]', '[data-unblock-ip]', '[data-kill-ssh]', '[data-kill-pid]', '[data-quick-block]', '[data-block-tool]',
     '[data-win-action]', '[data-node-protect]', '[data-win-save]', '[data-win-off]', '[data-node-install]', '[data-node-sync]', '[data-node-logs]', '[data-node-remove]',
     '[data-node-fail2ban]', '[data-node-hygiene]', '[data-node-ports]',
     '[data-im-submit]', '[data-bm-submit]', '[data-modal-close]', '[data-close-modal]',
     '[data-ev-block-node]', '[data-ev-block-all]', '[data-ev-kill-ssh]', '[data-ev-kill-pid]',
     '[data-ev-filter-ip]', '[data-ev-exclude]', '[data-ev-to-case]',
-    '[data-ex-new]', '[data-ex-toggle]', '[data-ex-delete]', '[data-exm-submit]',
+    '[data-ex-new]', '[data-ex-toggle]', '[data-ex-delete]', '[data-ex-edit]', '[data-exm-submit]', '[data-exm-preview]', '[data-exm-preset]',
     '[data-settings-save]', '[data-alert-respond]', '[data-respond-selected]', '[data-respond-all-ssh]',
     '[data-bulk-resolve-selected]', '[data-alerts-clear-selection]',
     '[data-mr-submit]', '[data-mr-retry]', '[data-mr-show-review]', '[data-mr-duration]',
@@ -5689,7 +6007,7 @@ export function mount(container, ctx) {
     '[data-case-triage]', '[data-case-export]',
     '[data-ports-scan-all]', '[data-ports-apply]', '[data-port-baseline-open]', '[data-port-baseline-submit]',
     '[data-port-unbaseline]', '[data-port-to-case]',
-    '[data-f2b-refresh]', '[data-f2b-apply]', '[data-f2b-unban]', '[data-f2b-remove]',
+    '[data-f2b-refresh]', '[data-f2b-apply]', '[data-f2b-unban]', '[data-f2b-remove]', '[data-f2b-check-all]',
     '[data-hygiene-scan-all]', '[data-hygiene-scan-one]',
     '[data-pivot-ip]', '[data-global-ban-ip]',
     '[data-auto-tool]', '[data-open-rule-modal]', '[data-rule-create-submit]', '[data-rule-toggle]', '[data-rule-delete]',
@@ -5859,16 +6177,19 @@ export function mount(container, ctx) {
     if (d.alertStatus) {
       alertsState.filter.status = d.alertStatus;
       alertsState.filter.offset = 0;
+      selectedAlerts.clear();
       void loadSection();
       return;
     }
     if (d.alertsPrev !== undefined || el.hasAttribute('data-alerts-prev')) {
       alertsState.filter.offset = Math.max(0, alertsState.filter.offset - PAGE_SIZE);
+      selectedAlerts.clear();
       void loadSection();
       return;
     }
     if (el.hasAttribute('data-alerts-next')) {
       alertsState.filter.offset += PAGE_SIZE;
+      selectedAlerts.clear();
       void loadSection();
       return;
     }
@@ -5896,17 +6217,77 @@ export function mount(container, ctx) {
       });
       return;
     }
-    if (el.hasAttribute('data-alerts-resolve-all')) {
-      const ok = await ctx.confirm?.({
-        title: 'Отметить открытые как решённые',
-        message: `Все открытые инциденты (${fmtNum(alertsState.counts.open)}) будут отмечены как решённые. Продолжить?`,
-        confirmLabel: 'Отметить решёнными',
-        danger: false,
+    if (el.hasAttribute('data-alerts-close-found')) {
+      const filter = alertFilterPayload();
+      const stats = closeWarningStats(filter.rule_id ? { rule_id: filter.rule_id } : null);
+      openCloseAlerts({
+        title: 'Закрыть найденные инциденты',
+        count: alertsState.closable,
+        critical: stats.critical,
+        compromise: stats.compromise,
+        filter,
       });
-      if (!ok) return;
-      await withBusy('bulk-resolve', async () => {
-        await apiPost(ctx, '/alerts/bulk-status', { current_status: 'open', status: 'resolved' });
-        toast('Открытые инциденты отмечены как решённые', 'success');
+      return;
+    }
+    if (el.hasAttribute('data-alerts-clear-rule')) {
+      alertsState.filter.rule_id = '';
+      alertsState.filter.offset = 0;
+      selectedAlerts.clear();
+      void loadSection();
+      return;
+    }
+    if (d.groupShow) {
+      alertsState.filter.rule_id = d.groupShow;
+      alertsState.filter.offset = 0;
+      selectedAlerts.clear();
+      void loadSection();
+      return;
+    }
+    if (d.groupClose) {
+      const filter = alertFilterPayload({ rule_id: d.groupClose });
+      const stats = closeWarningStats({ rule_id: d.groupClose });
+      const group = alertsState.groups.find((g) => g.rule_id === d.groupClose);
+      openCloseAlerts({
+        title: `Закрыть группу: ${d.groupClose}`,
+        count: num(group?.closable ?? group?.count),
+        critical: stats.critical,
+        compromise: stats.compromise,
+        filter,
+      });
+      return;
+    }
+    if (d.groupExclude) {
+      const group = alertsState.groups.find((g) => g.rule_id === d.groupExclude);
+      modals.exclusion = {
+        name: `Исключить: ${String(group?.label || d.groupExclude).slice(0, 80)}`,
+        action: 'suppress_alerts',
+        server_id: alertsState.filter.server_id || '', rule_id: d.groupExclude, category: '', event_type: '',
+        src_ip: '', username: '', process_name: '', cmdline_contains: '', file_path_contains: '', title_contains: '',
+      };
+      render();
+      return;
+    }
+    if (d.alertsSelectPage !== undefined && el.hasAttribute('data-alerts-select-page')) {
+      const select = d.alertsSelectPage === '1';
+      for (const a of alertsState.alerts) {
+        if (ALERT_CLOSED.has(String(a.status))) continue;
+        if (select) selectedAlerts.add(Number(a.id)); else selectedAlerts.delete(Number(a.id));
+      }
+      render();
+      return;
+    }
+    if (el.hasAttribute('data-ca-submit') && modals.closeAlerts) {
+      const m = modals.closeAlerts;
+      const status = String(container.querySelector('[data-ca="status"]')?.value || 'resolved');
+      const note = String(container.querySelector('[data-ca="note"]')?.value || '').trim();
+      await withBusy('close-alerts', async () => {
+        const body = { status };
+        if (note) body.note = note;
+        if (m.ids) body.ids = m.ids; else body.filter = m.filter;
+        const res = await apiPost(ctx, '/alerts/bulk-status', body);
+        modals.closeAlerts = null;
+        selectedAlerts.clear();
+        toast(`Закрыто инцидентов: ${fmtNum(res?.updated)}`, 'success');
         await loadAlerts();
       });
       return;
@@ -5919,7 +6300,14 @@ export function mount(container, ctx) {
     }
     if (el.hasAttribute('data-respond-selected')) {
       if (!selectedAlerts.size) return;
-      void openMassRespond({ ids: [...selectedAlerts] });
+      const eligible = alertsState.alerts
+        .filter((a) => selectedAlerts.has(Number(a.id)) && a.rule_id === 'ssh_bruteforce' && a.src_ip && isLinux(a) && !ALERT_CLOSED.has(String(a.status)))
+        .map((a) => Number(a.id));
+      if (!eligible.length) {
+        toast('Среди выбранных нет открытых инцидентов перебора SSH с адресом', 'info');
+        return;
+      }
+      void openMassRespond({ ids: eligible });
       return;
     }
     if (el.hasAttribute('data-respond-all-ssh')) {
@@ -5928,18 +6316,13 @@ export function mount(container, ctx) {
     }
     if (el.hasAttribute('data-bulk-resolve-selected')) {
       if (!selectedAlerts.size) return;
-      const ok = await ctx.confirm?.({
-        title: 'Закрыть выбранные без реагирования',
-        message: `Выбранные инциденты (${fmtNum(selectedAlerts.size)}) будут отмечены как решённые без блокировки IP. Продолжить?`,
-        confirmLabel: 'Закрыть',
-        danger: false,
-      });
-      if (!ok) return;
-      await withBusy('bulk-resolve', async () => {
-        const res = await apiPost(ctx, '/alerts/bulk-status', { ids: [...selectedAlerts], status: 'resolved' });
-        toast(`Закрыто инцидентов: ${fmtNum(res?.updated)}`, 'success');
-        selectedAlerts.clear();
-        await loadAlerts();
+      const chosen = alertsState.alerts.filter((a) => selectedAlerts.has(Number(a.id)));
+      openCloseAlerts({
+        title: 'Закрыть выбранные инциденты',
+        count: selectedAlerts.size,
+        critical: chosen.filter((a) => a.severity === 'critical').length,
+        compromise: chosen.filter((a) => a.rule_id === 'ssh_compromise_suspected').length,
+        ids: [...selectedAlerts],
       });
       return;
     }
@@ -6207,12 +6590,18 @@ export function mount(container, ctx) {
           category: '',
           event_type: '',
           src_ip: a.src_ip || '',
-          username: a.username || '',
-          process_name: a.process_name || '',
+          username: '',
+          process_name: '',
           cmdline_contains: '',
           file_path_contains: '',
-          title_contains: a.title || '',
+          title_contains: '',
+          expires_days: '',
+          preset: {
+            ip: a.src_ip || '', rule_id: a.rule_id || '', server_id: a.server_id || '',
+            username: a.username || '', process_name: a.process_name || '', title: a.title || '',
+          },
         };
+        if (!customRules.length) void loadRules().then(() => { if (!disposed && modals.exclusion) render(); });
         render();
       }
       return;
@@ -6240,32 +6629,109 @@ export function mount(container, ctx) {
       return;
     }
     if (el.hasAttribute('data-ex-new')) {
-      modals.exclusion = { name: '', action: 'suppress_alerts', server_id: '', rule_id: '', category: '', event_type: '', src_ip: '', username: '', process_name: '', cmdline_contains: '', file_path_contains: '', title_contains: '' };
+      modals.exclusion = { name: '', action: 'suppress_alerts', server_id: '', rule_id: '', category: '', event_type: '', src_ip: '', username: '', process_name: '', cmdline_contains: '', file_path_contains: '', title_contains: '', expires_days: '' };
+      if (!customRules.length) void loadRules().then(() => { if (!disposed && modals.exclusion) render(); });
+      render();
+      return;
+    }
+    if (d.exEdit) {
+      const ex = exclusions.find((x) => Number(x.id) === Number(d.exEdit));
+      if (!ex) return;
+      let expiresDays = '';
+      if (ex.expires_at) {
+        const left = Math.ceil((Date.parse(ex.expires_at) - Date.now()) / 86400000);
+        expiresDays = left > 0 ? String(Math.min(365, left)) : '';
+      }
+      modals.exclusion = {
+        id: Number(ex.id), name: ex.name || '', action: ex.action || 'suppress_alerts',
+        server_id: ex.server_id || '', rule_id: ex.rule_id || '', category: ex.category || '',
+        event_type: ex.event_type || '', src_ip: ex.src_ip || '', username: ex.username || '',
+        process_name: ex.process_name || '', cmdline_contains: ex.cmdline_contains || '',
+        file_path_contains: ex.file_path_contains || '', title_contains: ex.title_contains || '',
+        expires_days: expiresDays, resolve_matching: false,
+      };
+      if (!customRules.length) void loadRules().then(() => { if (!disposed && modals.exclusion) render(); });
+      render();
+      return;
+    }
+    if (el.hasAttribute('data-exm-preview') && modals.exclusion) {
+      Object.assign(modals.exclusion, readExclusionForm());
+      await withBusy('ex-save', async () => {
+        const form = readExclusionForm();
+        const res = await apiPost(ctx, '/exclusions/preview', {
+          action: form.action, server_id: form.server_id ? Number(form.server_id) : null,
+          rule_id: form.rule_id || null, category: form.category || null, event_type: form.event_type || null,
+          src_ip: form.src_ip || null, username: form.username || null, process_name: form.process_name || null,
+          cmdline_contains: form.cmdline_contains || null, file_path_contains: form.file_path_contains || null,
+          title_contains: form.title_contains || null,
+        });
+        if (modals.exclusion) modals.exclusion.preview = res;
+      });
+      return;
+    }
+    if (d.exmPreset && modals.exclusion) {
+      Object.assign(modals.exclusion, readExclusionForm());
+      const pre = modals.exclusion.preset || {};
+      const m = modals.exclusion;
+      if (d.exmPreset === 'ip') {
+        Object.assign(m, { src_ip: pre.ip || '', server_id: '', rule_id: '', category: '', event_type: '', username: '', process_name: '', cmdline_contains: '', file_path_contains: '', title_contains: '' });
+      } else if (d.exmPreset === 'subnet') {
+        Object.assign(m, { src_ip: exclusionSubnet(pre.ip), server_id: '', rule_id: '', category: '', event_type: '', username: '', process_name: '', cmdline_contains: '', file_path_contains: '', title_contains: '' });
+      } else if (d.exmPreset === 'rule_server') {
+        Object.assign(m, { rule_id: pre.rule_id || '', server_id: pre.server_id || '', src_ip: '', category: '', event_type: '', username: '', process_name: '', cmdline_contains: '', file_path_contains: '', title_contains: '' });
+      } else if (d.exmPreset === 'exact') {
+        Object.assign(m, {
+          rule_id: pre.rule_id || '', server_id: pre.server_id || '', src_ip: pre.ip || '',
+          username: pre.username || '', process_name: pre.process_name || '', title_contains: pre.title || '',
+        });
+      }
+      m.preview = null;
       render();
       return;
     }
     if (el.hasAttribute('data-exm-submit')) {
-      const read = (k) => String(container.querySelector(`[data-exm="${k}"]`)?.value || '').trim();
+      const editing = modals.exclusion?.id ? Number(modals.exclusion.id) : null;
+      const form = readExclusionForm();
+      const expiry = String(form.expires_days || '');
       const body = {
-        name: read('name') || 'Правило исключения',
-        action: read('action') || 'suppress_alerts',
-        server_id: read('server_id') ? Number(read('server_id')) : null,
-        rule_id: read('rule_id') || null,
-        category: read('category') || null,
-        event_type: read('event_type') || null,
-        src_ip: read('src_ip') || null,
-        username: read('username') || null,
-        process_name: read('process_name') || null,
-        cmdline_contains: read('cmdline_contains') || null,
-        file_path_contains: read('file_path_contains') || null,
-        title_contains: read('title_contains') || null,
-        resolve_matching: Boolean(container.querySelector('[data-exm="resolve_matching"]')?.checked),
+        name: form.name || 'Правило исключения',
+        action: form.action || 'suppress_alerts',
+        server_id: form.server_id ? Number(form.server_id) : null,
+        rule_id: form.rule_id || null,
+        category: form.category || null,
+        event_type: form.event_type || null,
+        src_ip: form.src_ip || null,
+        username: form.username || null,
+        process_name: form.process_name || null,
+        cmdline_contains: form.cmdline_contains || null,
+        file_path_contains: form.file_path_contains || null,
+        title_contains: form.title_contains || null,
+        expires_days: expiry === '' ? null : Number(expiry),
       };
+      const resolveMatching = Boolean(container.querySelector('[data-exm="resolve_matching"]')?.checked);
+      body.resolve_matching = resolveMatching;
       await withBusy('ex-save', async () => {
-        const res = await apiPost(ctx, '/exclusions', body);
+        if (resolveMatching) {
+          const preview = await apiPost(ctx, '/exclusions/preview', { ...body, name: body.name });
+          const matches = num(preview?.matches);
+          if (matches > 0) {
+            const ok = await ctx.confirm?.({
+              title: editing ? 'Сохранить исключение' : 'Добавить исключение',
+              message: `Правило закроет открытых инцидентов: ${matches}${num(preview?.critical) ? `, среди них критических: ${num(preview.critical)}` : ''}. Продолжить?`,
+              confirmLabel: 'Сохранить и закрыть',
+              danger: false,
+            });
+            if (!ok) return;
+          }
+        }
+        const res = editing
+          ? await apiPatch(ctx, `/exclusions/${editing}`, body)
+          : await apiPost(ctx, '/exclusions', body);
         modals.exclusion = null;
         const closed = num(res?.resolved_alerts);
-        toast(closed > 0 ? `Исключение добавлено, закрыто инцидентов: ${closed}` : 'Правило исключения добавлено', 'success');
+        toast(closed > 0
+          ? `Исключение сохранено, закрыто инцидентов: ${closed}`
+          : editing ? 'Правило исключения обновлено' : 'Правило исключения добавлено', 'success');
         await loadExclusions();
         await loadSection(true);
       });
@@ -6304,6 +6770,7 @@ export function mount(container, ctx) {
         ssh_bruteforce_threshold: clampNum(read('ssh_bruteforce_threshold')?.value, 3, 200),
         port_scan_threshold: clampNum(read('port_scan_threshold')?.value, 5, 500),
         ignore_panel_ssh: Boolean(read('ignore_panel_ssh')?.checked),
+        fail2ban_autoclose: Boolean(read('fail2ban_autoclose')?.checked),
         allowlist_ips: whitelistRaw.split('\n').map((line) => line.trim()).filter(Boolean),
       };
       await withBusy('settings-save', async () => {
@@ -6651,6 +7118,7 @@ export function mount(container, ctx) {
         if (modals.fail2ban?.server_id === sid) modals.fail2ban.node = res.fail2ban;
         const list = await apiFetch(ctx, '/fail2ban').catch(() => null);
         if (list?.nodes) fail2banNodes = list.nodes;
+        if (list?.totals) fail2banTotals = list.totals;
         toast('Статус Fail2ban обновлён', 'success');
         render();
       });
@@ -6673,13 +7141,49 @@ export function mount(container, ctx) {
         if (modals.fail2ban?.server_id === sid) modals.fail2ban.node = res.fail2ban;
         const list = await apiFetch(ctx, '/fail2ban').catch(() => null);
         if (list?.nodes) fail2banNodes = list.nodes;
+        if (list?.totals) fail2banTotals = list.totals;
         toast('Fail2ban настроен и перезапущен', 'success');
         render();
       });
       return;
     }
+    if (el.hasAttribute('data-f2b-check-all')) {
+      if (fail2banView.checkAll || !fail2banNodes.length) return;
+      const list = fail2banNodes.map((n) => Number(n.server_id));
+      fail2banView.checkAll = { done: 0, total: list.length, errors: 0 };
+      render();
+      for (const sid of list) {
+        try {
+          await apiPost(ctx, `/nodes/${sid}/fail2ban/refresh`, {});
+        } catch {
+          fail2banView.checkAll.errors++;
+        }
+        if (disposed) return;
+        fail2banView.checkAll.done++;
+        render();
+      }
+      const failed = num(fail2banView.checkAll?.errors);
+      fail2banView.checkAll = null;
+      try {
+        const data = await apiFetch(ctx, '/fail2ban');
+        fail2banNodes = Array.isArray(data?.nodes) ? data.nodes : [];
+        fail2banTotals = data?.totals || null;
+      } catch { /* список обновится при следующей загрузке */ }
+      if (!disposed) {
+        toast(failed ? `Проверка Fail2ban завершена, ошибок: ${fmtNum(failed)}` : 'Проверка Fail2ban завершена', failed ? 'warning' : 'success');
+        render();
+      }
+      return;
+    }
     if (d.f2bUnban) {
       const sid = num(d.f2bServer);
+      const ok = await ctx.confirm?.({
+        title: 'Разблокировать адрес?',
+        message: `${d.f2bUnban} будет разбанен в jail ${d.f2bJail} на ноде ${nodeName(sid)}.`,
+        confirmLabel: 'Разблокировать',
+        danger: false,
+      });
+      if (!ok) return;
       await withBusy(`f2b-${sid}`, async () => {
         const res = await apiPost(ctx, `/nodes/${sid}/fail2ban/unban`, { jail: d.f2bJail, ip: d.f2bUnban });
         if (modals.fail2ban?.server_id === sid) modals.fail2ban.node = res.fail2ban;
@@ -6868,6 +7372,7 @@ export function mount(container, ctx) {
       const key = el.dataset.af;
       alertsState.filter[key] = String(el.value || '');
       alertsState.filter.offset = 0;
+      selectedAlerts.clear();
       void loadSection(true);
       return;
     }
@@ -6941,6 +7446,23 @@ export function mount(container, ctx) {
       updateBlockResults();
       clearTimeout(blockTimer);
       blockTimer = setTimeout(() => { void refreshBlockPage(); }, 250);
+      return;
+    }
+    if (el.hasAttribute?.('data-afq')) {
+      clearTimeout(onInputDebounced.timer);
+      onInputDebounced.timer = setTimeout(() => {
+        if (disposed) return;
+        alertsState.filter.q = String(el.value || '').trim();
+        alertsState.filter.offset = 0;
+        selectedAlerts.clear();
+        void loadSection(true);
+      }, 500);
+      return;
+    }
+    if (el.hasAttribute?.('data-f2b-search')) {
+      fail2banView.q = String(el.value || '');
+      clearTimeout(onInputDebounced.f2bTimer);
+      onInputDebounced.f2bTimer = setTimeout(() => { if (!disposed) render(); }, 250);
       return;
     }
     if (!(el instanceof HTMLElement) || !el.hasAttribute?.('data-f')) return;

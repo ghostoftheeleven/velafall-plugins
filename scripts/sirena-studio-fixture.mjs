@@ -23,7 +23,8 @@ export function fixture(t,{file=false,notify=async()=>true,windows=()=>[],seed=n
     CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT,level TEXT,type TEXT,entity_kind TEXT,entity_id TEXT,message TEXT,
       created_at TEXT,audit_actor TEXT,audit_ip TEXT,audit_service TEXT,audit_port INTEGER);`);
   if(file)db.prepare('ATTACH DATABASE ? AS panel').run(path.join(dir,'inventory.db'));
-  const routes=new Map(),polls=[],queue=[],calls=[],menu=[],settings=new Map(),writes=[];
+  const routes=new Map(),polls=[],queue=[],calls=[],f2bCalls=[],f2bQueue=[],menu=[],settings=new Map(),writes=[];
+  const f2bState={installed:false,running:false,version:'',config:{},jails:[]};
   let teardown;
   const ctx={
     db,
@@ -41,6 +42,11 @@ export function fixture(t,{file=false,notify=async()=>true,windows=()=>[],seed=n
     agent:{
       windowsHosts:windows,
       async run(server,operation,args) {
+        if(operation==='inspect'&&args.mode==='fail2ban-status'){
+          f2bCalls.push({id:server.id,operation,args});
+          const value=f2bQueue.shift()||f2bState;
+          return {code:0,stdout:'---DEMENTIA_SIRENA_FAIL2BAN---\n'+JSON.stringify(value)+'\n---END_DEMENTIA_SIRENA_FAIL2BAN---'};
+        }
         calls.push({id:server.id,operation,args});
         assert.equal(args.mode,'pull');
         const {events=[],...extra}=queue.shift()||{};
@@ -73,7 +79,7 @@ export function fixture(t,{file=false,notify=async()=>true,windows=()=>[],seed=n
     if(next)queue.push(next);
     return api('post /nodes/:id/sync',{},{id});
   }
-  return {api,sync,db,panel,dir,menu,calls,queue,writes,settings,restart,halt,install,transaction:ctx.transaction,teardown:()=>teardown({id:1}),poll:()=>polls[0]()};
+  return {api,sync,db,panel,dir,menu,calls,f2bCalls,f2bQueue,f2bState,queue,writes,settings,restart,halt,install,transaction:ctx.transaction,teardown:()=>teardown({id:1}),poll:()=>polls[0]()};
 }
 
 // Many ties in ts, with a protected prefix and a small unlinked tail.

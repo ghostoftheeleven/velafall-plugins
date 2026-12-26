@@ -38,6 +38,9 @@ function fixture(t, beforeRegister = noop) {
         const ips = (cmd.match(/SIRENA_TARGET_IP='([^']*)'/)?.[1] || '').split(' ').filter(Boolean);
         return { code: 0, stdout: ips.map(ip => `BLOCKED:iptables:${ip}`).join('\n') };
       }
+      if (/SIRENA_MODE='?fail2ban-status'?/.test(cmd)) {
+        return { code: 0, stdout: ssh.fail2ban ?? marked('FAIL2BAN', { installed: false, running: false, version: '', config: {}, jails: [] }) };
+      }
       return { code: 0, stdout: ssh.reply ?? marked('STATUS', status) };
     },
   };

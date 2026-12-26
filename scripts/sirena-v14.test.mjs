@@ -635,28 +635,32 @@ test('SSH brute-force: базовый порог 6, Fail2ban по умолчан
 
   db.prepare(`INSERT INTO plg_sirena_nodes (server_id, installed, status) VALUES (1, 1, 'running')`).run();
 
+  // Инциденты перебора ждут свежей проверки Fail2ban: старим снимок, чтобы синхронизация запрашивала статус
+  const ageF2b = () => db.exec("UPDATE plg_sirena_node_fail2ban SET last_checked_at='2000-01-01T00:00:00.000Z'");
+  const syncAged = async () => { ageF2b(); return api('post', '/nodes/:id/sync', { params: { id: '1' } }); };
+
   // Batch 1: 5 попыток — инцидента нет
-  await api('post', '/nodes/:id/sync', { params: { id: '1' } });
+  await syncAged();
   const alerts1 = db.prepare("SELECT * FROM plg_sirena_alerts WHERE rule_id = 'ssh_bruteforce'").all();
   assert.equal(alerts1.length, 0);
 
   // Batch 2: 6-я попытка — инцидент создан для 198.51.100.10
-  await api('post', '/nodes/:id/sync', { params: { id: '1' } });
+  await syncAged();
   const alerts2 = db.prepare("SELECT src_ip FROM plg_sirena_alerts WHERE rule_id = 'ssh_bruteforce'").all();
   assert.deepEqual(alerts2.map((a) => a.src_ip), ['198.51.100.10']);
 
   // Batch 3: 198.51.100.20 забанен Fail2ban в том же батче — инцидента для него нет
-  await api('post', '/nodes/:id/sync', { params: { id: '1' } });
+  await syncAged();
   const alerts3 = db.prepare("SELECT src_ip FROM plg_sirena_alerts WHERE rule_id = 'ssh_bruteforce'").all();
   assert.deepEqual(alerts3.map((a) => a.src_ip), ['198.51.100.10']);
 
   // Batch 4: 203.0.113.55 уже в banned_ips снимка Fail2ban — инцидента для него нет
-  await api('post', '/nodes/:id/sync', { params: { id: '1' } });
+  await syncAged();
   const alerts4 = db.prepare("SELECT src_ip FROM plg_sirena_alerts WHERE rule_id = 'ssh_bruteforce'").all();
   assert.deepEqual(alerts4.map((a) => a.src_ip), ['198.51.100.10']);
 
   // Batch 5: после fail2ban_unban новая серия из 6 попыток с 198.51.100.20 создаёт инцидент
-  await api('post', '/nodes/:id/sync', { params: { id: '1' } });
+  await syncAged();
   const alerts5 = db.prepare("SELECT src_ip FROM plg_sirena_alerts WHERE rule_id = 'ssh_bruteforce' ORDER BY id ASC").all();
   assert.deepEqual(alerts5.map((a) => a.src_ip), ['198.51.100.10', '198.51.100.20']);
 });

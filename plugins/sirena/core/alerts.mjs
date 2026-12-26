@@ -1,6 +1,6 @@
 export function createSirenaAlerts({db,store,detection,transaction,HttpError,recordAuditAction,
   jobs,createHash,notifyLive,loadEnabledExclusions,
-  now,findMatchingExclusion,shouldNotifyTg,telegram,formatTelegram,settings,paused,cleanText}) {
+  now,findMatchingExclusion,shouldNotifyTg,telegram,formatTelegram,settings,paused,cleanText,fail2ban}) {
   const ranks={info:0,low:1,medium:2,high:3,critical:4};
   const select=db.prepare('SELECT * FROM plg_sirena_custom_rules WHERE id=?');
   const history=db.prepare(`INSERT OR IGNORE INTO plg_sirena_rule_versions(rule_id,version,created_at,actor,rule_json)
@@ -160,15 +160,42 @@ export function createSirenaAlerts({db,store,detection,transaction,HttpError,rec
     const skip=exclusions.filter(e=>e.action==='suppress_alerts');
     return {ssh,active,skip,bruteId,cfg,exclusions};
   }
+  const openBrute=db.prepare("SELECT id FROM plg_sirena_alerts WHERE fingerprint=? AND status NOT IN ('resolved','false_positive','dismissed') LIMIT 1");
+  function measureBrute(hit,cfg) {
+    const threshold=fail2ban.effectiveThreshold(hit.server_id,cfg.ssh_bruteforce_threshold);
+    let from=hit.first_ts,to=hit.last_ts;
+    if(Date.parse(to)-Date.parse(from)>600000)from=new Date(Date.parse(to)-600000).toISOString();
+    const count=fail2ban.attempts(hit.server_id,hit.src_ip,from,to);
+    hit.count=Math.max(count,Number(hit.count)||0);
+    hit.severity=hit.count>=threshold*3?'critical':'high';
+    hit.description='Зафиксировано '+hit.count+' неудачных попыток входа за 10 мин.';
+    return threshold;
+  }
+  function prepareBrute(hit,cfg,banned) {
+    if(!hit.src_ip)return false;
+    const threshold=fail2ban.effectiveThreshold(hit.server_id,cfg.ssh_bruteforce_threshold);
+    hit.count=fail2ban.attempts(hit.server_id,hit.src_ip,hit.first_ts,hit.last_ts);
+    if(hit.count<threshold)return false;
+    Object.assign(hit,{rule_id:'ssh_bruteforce',fingerprint:'ssh_bf:'+hit.server_id+':'+hit.src_ip,process_name:'sshd',
+      severity:hit.count>=threshold*3?'critical':'high',title:'Перебор паролей SSH с '+hit.src_ip,
+      description:'Зафиксировано '+hit.count+' неудачных попыток входа за 10 мин.'});
+    if(openBrute.get(hit.fingerprint))return true;
+    const state=fail2ban.ban(hit.server_id,hit.src_ip);
+    if(state==='banned'||banned(hit.server_id,hit.src_ip)) {
+      fail2ban.prevented(hit.server_id,hit.src_ip);
+      return false;
+    }
+    if(state==='absent') {
+      hit.description=(hit.description+' '+fail2ban.sentence('absent',{cause:fail2ban.absentCause(hit.server_id)})).trim();
+      return true;
+    }
+    if(fail2ban.defer(hit).pending)return false;
+    return true;
+  }
   function record(result,cfg,accept,banned) {
     let created=0;
     for(const hit of result.matches) {
-      if(hit.rule_id==='custom_'+bruteId) {
-        if(!hit.src_ip||banned(hit.server_id,hit.src_ip))continue;
-        Object.assign(hit,{rule_id:'ssh_bruteforce',fingerprint:'ssh_bf:'+hit.server_id+':'+hit.src_ip,process_name:'sshd',
-          severity:hit.count>=cfg.ssh_bruteforce_threshold*3?'critical':'high',title:'Перебор паролей SSH с '+hit.src_ip,
-          description:'Зафиксировано '+hit.count+' неудачных попыток входа за 10 мин.'});
-      }
+      if(hit.rule_id==='custom_'+bruteId&&!prepareBrute(hit,cfg,banned))continue;
       const saved=accept(hit);
       if (saved.created)created++;
       if(saved.id && (saved.created||saved.linked) && hit.rule_id.startsWith('custom_')) {
@@ -219,6 +246,6 @@ export function createSirenaAlerts({db,store,detection,transaction,HttpError,rec
     if(result.truncated&&!pending)store.set('last_incomplete',diagnostic);
     return created;
   }
-  return {emit,detect,rules,remember,save,versions,retry,flush,counts,recheckStatus:recheck.status,
+  return {emit,detect,rules,remember,save,versions,retry,flush,counts,recheckStatus:recheck.status,measureBrute,
     dispose(){closed=true;recheck.dispose();}};
 }

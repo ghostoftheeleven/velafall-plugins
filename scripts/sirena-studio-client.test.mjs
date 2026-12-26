@@ -118,7 +118,7 @@ async function setup(t,section,role='admin',options={}) {
   const controls = new Map([['[data-query-hints]',hints]]);
   root.querySelector = selector => controls.get(selector) || null;
   options.prepare?.(mock);
-  destroy = mount(root,{pluginId:'sirena',version:'2.0.1',section,role,apiFetch:mock.apiFetch,
+  destroy = mount(root,{pluginId:'sirena',version:'2.1.0',section,role,apiFetch:mock.apiFetch,
     toast:(message,type)=>notices.push({message,type}),confirm:async()=>true,...options.ctx});
   async function send(name,dataset,props={},event={}) {
     const target = Object.assign(new Element(),{dataset},props);

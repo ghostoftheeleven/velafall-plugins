@@ -18,7 +18,7 @@ function source(name) {
 }
 const marker='// BEGIN GENERATED SIRENA CORE';
 const shared=['events','detection','hunt','package'];
-const files=[...shared,'store','behavior','retention','recheck','alerts','sources','reports','queries','jobs','api'];
+const files=[...shared,'store','behavior','retention','recheck','fail2ban','alerts','sources','reports','queries','jobs','api'];
 const joined=files.map(source).join('\n');
 const common=[
   "import {isIP} from 'node:net';",

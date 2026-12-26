@@ -95,7 +95,7 @@ esac`);
   await timers[0]();
   assert.equal(db.prepare('SELECT agent_version FROM plg_sirena_nodes').get().agent_version, sirena.AGENT_VERSION);
   await invoke('post/nodes/:id/remove');
-  assert.deepEqual(calls.map(c => c.operation), ['install','apply','update','inspect','remove']);
+  assert.deepEqual(calls.map(c => c.operation), ['install','apply','update','inspect','inspect','remove']);
   const payload = calls[0].data;
   assert.ok(!JSON.stringify(payload).includes('#!'));
   for (const bad of [{...payload,agent:'secret'}, {...payload,config:{...payload.config,modules:{cmd:'secret'}}},
@@ -106,7 +106,7 @@ esac`);
   }
   agent.panelUrl = () => null;
   await assert.rejects(invoke('post/response/block-ip', {server_id:1, ip:'192.0.2.2'}), /адрес панели/);
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
   agent.run = () => { throw new Error('offline'); };
   await assert.rejects(invoke('post/nodes/:id/install'), /offline/);
 });

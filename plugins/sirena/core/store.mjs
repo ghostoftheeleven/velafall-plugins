@@ -19,6 +19,8 @@ export function createSirenaStore({db,transaction,codec}) {
     db.exec(`
       CREATE INDEX IF NOT EXISTS idx_plg_sirena_ban_state ON plg_sirena_events(server_id,src_ip,id DESC)
         WHERE event_type IN ('fail2ban_ban','fail2ban_unban');
+      CREATE INDEX IF NOT EXISTS idx_plg_sirena_ip_time ON plg_sirena_events(server_id,src_ip,ts)
+        WHERE event_type='ssh_failed' AND suppressed=0;
       CREATE INDEX IF NOT EXISTS idx_plg_sirena_type_time ON plg_sirena_events(event_type COLLATE NOCASE, ts);
       CREATE INDEX IF NOT EXISTS idx_plg_sirena_exec_first ON plg_sirena_events(server_id,process_name,ts,id)
         WHERE event_type IN ('execve','suspicious_exec') AND process_name<>'';
