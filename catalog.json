@@ -1408,7 +1408,7 @@
       "description": "Сирена связывает события серверов и действия администраторов в одной хронологии. Ищите по IP, пользователям, процессам и файлам, проверяйте правила на истории и сопоставляйте активность между серверами. В каждом деле доступны основания срабатывания, заметки и история действий.\n\nНа Linux можно выбрать модули SSH, контроля файлов, systemd, auditd, сети, VPN, Docker, веб-сервисов и приложений. Базовая установка включает SSH, контроль файлов и systemd. Служба имеет ограничения CPU и памяти. Ранее выбранные модули сохраняются. На Windows используются агрегированные показатели агента Velafall.\n\nСобытия хранятся в отдельной базе панели. Состояние источников, пробелы в истории, архивы и доставку уведомлений можно проверить в разделе «Инфраструктура». Импорт файлов поддерживает Syslog, веб-журналы, VPN и JSONL со своей схемой.\n\nВыгрузите дело в .sirena и продолжите разбор без доступа к панели с помощью standalone.mjs и Node.js 22.13+. Для обновления сначала установите Velafall 0.3.61 или новее и проверьте резервную копию.",
       "author": "Velafall Team",
       "category": "utility",
-      "version": "2.0.1",
+      "version": "2.1.0",
       "kind": "runtime",
       "provides": [
         "siem",
@@ -1416,6 +1416,15 @@
         "monitoring"
       ],
       "changelog": [
+        {
+          "version": "2.1.0",
+          "date": "2026-12-26",
+          "changes": [
+            "Группы по правилам, поиск и закрытие выборки с комментарием без блокировки IP. Предпросмотр исключений, редактирование, подсети IPv4 и IPv6 и срок действия.",
+            "Инфраструктура → Fail2ban: состояние серверов, проверка SSH и поиск блокировок. Сирена сверяет адрес перед открытием инцидента и снижает повторный учёт строк SSH.",
+            "По умолчанию подтверждённый бан автоматически закрывает открытый перебор без признаков успешного входа или компрометации. Отключается в настройках реагирования."
+          ]
+        },
         {
           "version": "2.0.1",
           "date": "2026-12-26",
@@ -1726,10 +1735,10 @@
         }
       ],
       "runtime": {
-        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/71f9ed41256280653bae0f4f28739e749105018e/plugins/sirena/server.mjs",
-        "server_sha256": "17d4df8fd9fb84dc6e80b4a8c37b6f354995ff6410387c5ca15a49dc4016a89c",
-        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/71f9ed41256280653bae0f4f28739e749105018e/plugins/sirena/client.mjs",
-        "client_sha256": "5eff86c721decf5c0564e21b204a9e9406615ac12394544a7ac65710ec28be99"
+        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/7b8a2fddf7ff9dd05b311ea9e95b023466a1b353/plugins/sirena/server.mjs",
+        "server_sha256": "b65b6eb7493d2413a0a79ebecc99ae6f48f72221a35a4cf169322d267fefd7c3",
+        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/7b8a2fddf7ff9dd05b311ea9e95b023466a1b353/plugins/sirena/client.mjs",
+        "client_sha256": "dcb6f0863c586e9ab274c6466c67d5ec33e2b4f30fc1f896236572797153d9b9"
       },
       "sdk_version": 5,
       "min_panel_version": "0.3.61",
