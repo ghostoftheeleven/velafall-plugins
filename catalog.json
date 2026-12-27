@@ -1408,7 +1408,7 @@
       "description": "Сирена связывает события серверов и действия администраторов в одной хронологии. Ищите по IP, пользователям, процессам и файлам, проверяйте правила на истории и сопоставляйте активность между серверами. В каждом деле доступны основания срабатывания, заметки и история действий.\n\nНа Linux можно выбрать модули SSH, контроля файлов, systemd, auditd, сети, VPN, Docker, веб-сервисов и приложений. Базовая установка включает SSH, контроль файлов и systemd. Служба имеет ограничения CPU и памяти. Ранее выбранные модули сохраняются. На Windows используются агрегированные показатели агента Velafall.\n\nСобытия хранятся в отдельной базе панели. Состояние источников, пробелы в истории, архивы и доставку уведомлений можно проверить в разделе «Инфраструктура». Импорт файлов поддерживает Syslog, веб-журналы, VPN и JSONL со своей схемой.\n\nВыгрузите дело в .sirena и продолжите разбор без доступа к панели с помощью standalone.mjs и Node.js 22.13+. Для обновления сначала установите Velafall 0.3.61 или новее и проверьте резервную копию.",
       "author": "Velafall Team",
       "category": "utility",
-      "version": "2.1.0",
+      "version": "2.1.1",
       "kind": "runtime",
       "provides": [
         "siem",
@@ -1416,6 +1416,14 @@
         "monitoring"
       ],
       "changelog": [
+        {
+          "version": "2.1.1",
+          "date": "2026-12-27",
+          "changes": [
+            "Вкладка Fail2ban открывается из инфраструктуры и инцидентов и сохраняется после перезагрузки страницы.",
+            "Выгрузка дела .sirena указывает актуальную версию плагина."
+          ]
+        },
         {
           "version": "2.1.0",
           "date": "2026-12-26",
@@ -1735,9 +1743,9 @@
         }
       ],
       "runtime": {
-        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/7b8a2fddf7ff9dd05b311ea9e95b023466a1b353/plugins/sirena/server.mjs",
-        "server_sha256": "b65b6eb7493d2413a0a79ebecc99ae6f48f72221a35a4cf169322d267fefd7c3",
-        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/7b8a2fddf7ff9dd05b311ea9e95b023466a1b353/plugins/sirena/client.mjs",
+        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/4276d6ca0d8543ab2e5869ceb3c405e9f994bb04/plugins/sirena/server.mjs",
+        "server_sha256": "f768a19f371bd343648a5a04e205b3d88c3b7443b988689102e17f966e733bac",
+        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/4276d6ca0d8543ab2e5869ceb3c405e9f994bb04/plugins/sirena/client.mjs",
         "client_sha256": "dcb6f0863c586e9ab274c6466c67d5ec33e2b4f30fc1f896236572797153d9b9"
       },
       "sdk_version": 5,
