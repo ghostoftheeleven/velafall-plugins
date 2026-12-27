@@ -123,6 +123,7 @@ test('SDK5: меню содержит «Аналитику», а dashboard widge
   assert.deepEqual(menus[0].find(item => item.id === 'analytics'), {
     id: 'analytics',
     label: 'Аналитика',
+    parent: 'overview',
     icon: 'activity',
     guestAllowed: false,
   });

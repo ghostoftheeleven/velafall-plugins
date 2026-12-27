@@ -119,7 +119,7 @@ async function setup(t,section,role='admin',options={}) {
   const controls = new Map([['[data-query-hints]',hints]]);
   root.querySelector = selector => controls.get(selector) || null;
   options.prepare?.(mock);
-  destroy = mount(root,{pluginId:'sirena',version:'2.1.1',section,role,apiFetch:mock.apiFetch,
+  destroy = mount(root,{pluginId:'sirena',version:'2.2.0',section,role,apiFetch:mock.apiFetch,
     toast:(message,type)=>notices.push({message,type}),confirm:async()=>true,...options.ctx});
   async function send(name,dataset,props={},event={}) {
     const target = Object.assign(new Element(),{dataset},props);
@@ -638,6 +638,16 @@ test('Превышение общего числа событий объясня
   assert.ok(!ui.callsTo('/sources/policy').length);
 });
 
+test('Счётчик за сутки открывает те же сутки, пояснение не дублирует заголовок',async t=>{
+  const ui=await setup(t,'overview','admin',{prepare:fx=>{
+    fx.overview.sirena.priority[0].reason=fx.alert.title;
+  }});
+  assert.equal(ui.html().split(ui.alert.title).length,2);
+  await ui.click({nav:'events'});
+  const p=new URL(ui.last('/events').url,'https://panel.test').searchParams;
+  assert.ok(Math.abs(Date.parse(p.get('to'))-Date.parse(p.get('from'))-86400000)<1000);
+});
+
 test('Аналитика в сводке загружается только по запросу администратора',async t=>{
   const ui=await setup(t,'overview','admin');
   assert.ok(ui.html().includes('Карта и аналитика'));
@@ -656,7 +666,79 @@ test('Оператор не запускает административную 
   assert.equal(op.calls.filter(c=>c.path.startsWith('/analytics')).length,0);
 });
 
-test('Все вкладки инфраструктуры зарегистрированы в меню SDK и доступны по своему адресу',async t=>{
+test('Четыре пункта меню сохраняют все адреса и показывают инструменты без опроса серверов',async t=>{
+  const {menu}=runtime(t);
+  assert.deepEqual(menu.filter(item=>!item.parent).map(item=>item.label),['Сводка','Инциденты','Поиск','Управление']);
+  assert.equal(menu.find(item=>item.id==='entities').parent,'events');
+  assert.deepEqual(menu.filter(item=>item.parent==='overview').map(item=>item.id).sort(),['analytics','security']);
+  assert.equal(menu[12].id,'manage');
+  assert.ok(menu.every(item=>item.guestAllowed===false));
+  const visited=[];
+  const ui=await setup(t,'manage','admin',{ctx:{sectionParent:'manage',onNavigateSection:next=>visited.push(next)}});
+  const links=[...ui.html().matchAll(/data-nav="([^"]+)"/g)].map(m=>m[1]).sort();
+  assert.deepEqual(links,['fail2ban','nodes','ports','response','rules','sources']);
+  assert.deepEqual(links,menu.filter(item=>item.parent==='manage').map(item=>item.id).sort());
+  assert.doesNotMatch(ui.html(),/data-refresh|data-toggle-autorefresh/);
+  await ui.poll();
+  assert.deepEqual(ui.calls,[]);
+  await ui.click({nav:'fail2ban'});
+  assert.deepEqual(visited,['fail2ban']);
+});
+
+test('Вложенный экран показывает возврат вместо второго ряда разделов',async t=>{
+  const visited=[];
+  const ui=await setup(t,'sources','admin',{ctx:{sectionParent:'manage',onNavigateSection:next=>visited.push(next)}});
+  assert.doesNotMatch(ui.html(),/aria-label="Инфраструктура"/);
+  assert.match(ui.html(),/data-nav="manage"/);
+  assert.match(ui.html(),/data-sv="source-view"/);
+  await ui.click({nav:'manage'});
+  assert.deepEqual(visited,['manage']);
+});
+
+test('Отчёты открываются из пустой сводки, предупреждение о паузе не перекрывается приглашением',async t=>{
+  const ui=await setup(t,'overview','admin',{prepare:fx=>{fx.routes['/overview']={summary:{}}}});
+  assert.match(ui.html(),/data-nav="security"/);
+  assert.match(ui.html(),/Выбрать сервер/);
+  assert.deepEqual(ui.calls.map(c=>c.path),['/overview']);
+  ui.routes['/overview'].sirena={storage_paused:true};
+  await ui.poll();
+  assert.match(ui.html(),/Приём событий приостановлен/);
+  assert.doesNotMatch(ui.html(),/Выбрать сервер/);
+});
+
+test('Оператор без данных видит доступное действие и не получает инструментов администратора',async t=>{
+  const ui=await setup(t,'overview','operator',{prepare:fx=>{fx.routes['/overview']={summary:{}}}});
+  assert.match(ui.html(),/data-nav="alerts"/);
+  assert.doesNotMatch(ui.html(),/Подключите|data-nav="(?:security|nodes|manage)"/);
+  await ui.click({nav:'manage'});
+  assert.match(ui.html(),/Раздел доступен администратору/);
+  assert.doesNotMatch(ui.html(),/data-nav="rules"/);
+});
+
+test('Лента, запрос и объекты переключаются в одной группе, смена типа запускает один поиск',async t=>{
+  const ui=await setup(t,'events');
+  for (const id of ['feed','hunt','entities']) assert.ok(ui.html().includes('data-sv="event-view" data-value="'+id+'"'));
+  await ui.act('event-view','entities');
+  assert.match(ui.html(),/data-sv-field="entity-kind"/);
+  await ui.field('entity-kind','user',true);
+  assert.equal(ui.callsTo('/entities').length,2);
+  assert.match(ui.last('/entities').url,/kind=user/);
+  await ui.act('event-view','hunt');
+  assert.ok(ui.last('/hunt'));
+  await ui.act('event-view','feed');
+  assert.equal(ui.callsTo('/events').length,2);
+});
+
+test('В Поиске оператор переходит между запросом и объектами без открытия общей ленты',async t=>{
+  const ui=await setup(t,'entities','operator');
+  assert.doesNotMatch(ui.html(),/data-value="feed"/);
+  await ui.act('event-view','hunt');
+  assert.match(ui.html(),/data-sv-field="query"/);
+  await ui.act('event-view','feed');
+  assert.equal(ui.callsTo('/events').length,0);
+});
+
+test('На старой панели все вкладки инфраструктуры доступны среди первых 12 адресов',async t=>{
   const {menu,api}=runtime(t);
   const visited=[];
   const ui=await setup(t,'sources','admin',{ctx:{onNavigateSection:next=>visited.push(next)}});
@@ -690,4 +772,65 @@ test('Прямая ссылка монтирует Fail2ban без запрос�
   assert.match(next.html(),/data-nav="fail2ban" aria-current="page"/);
   assert.match(next.html(),/Fail2ban на нодах/);
   assert.deepEqual(next.calls.map(c=>[c.method,c.path]),[['GET','/fail2ban']]);
+});
+
+test('Инциденты показывают статус и поиск сразу, а фильтры, группы и массовые действия по запросу',async t=>{
+  const ui=await setup(t,'alerts','admin',{prepare:fx=>{
+    Object.assign(fx.routes['/alerts'],{max_id:24,closable:1,counts:{open:1,ack:2},
+      groups:[{rule_id:fx.alert.rule_id,count:1,critical:1,closable:1}],ssh_summary:{alerts:3,ips:2,nodes:1}});
+  }});
+  const panel = key=>ui.html().match(new RegExp('<details data-panel="'+key+'"\\s+class=[\\s\\S]*?</details>'))?.[0] || '';
+  const status=ui.html().match(/<select [^>]*data-af="status"[^>]*>([\s\S]*?)<\/select>/)?.[1];
+  assert.deepEqual([...status.matchAll(/<option value="(\w+)"/g)].map(m=>m[1]),
+    ['open','investigating','ack','contained','resolved','false_positive','all']);
+  assert.match(status,/В работе \(2\)/);
+  assert.match(panel('alert-filters'),/data-af="severity"[\s\S]+data-af="server_id"[\s\S]+data-af="idle_hours"/);
+  assert.match(panel('alert-groups'),/data-group-show="ssh_compromise_suspected"/);
+  assert.match(panel('alert-actions'),/data-alerts-select-page/);
+  assert.match(panel('alert-actions'),/data-alerts-close-found/);
+  assert.match(panel('alert-actions'),/data-respond-all-ssh/);
+  const visible=ui.html().replace(/<details[\s\S]*?<\/details>/g,'');
+  assert.match(visible,/data-afq/);
+  assert.match(visible,/data-open-case="24"/);
+  assert.doesNotMatch(visible,/data-(?:group-close|respond-all-ssh|alerts-close-found)/);
+
+  await ui.send('change',{af:'severity'},{value:'critical'});
+  await ui.send('change',{af:'server_id'},{value:'7'});
+  await ui.send('change',{af:'idle_hours'},{value:'24'});
+  assert.match(panel('alert-filters'),/Фильтры · 3/);
+  await ui.click({groupShow:ui.alert.rule_id});
+  assert.match(ui.html(),/data-alerts-clear-rule/);
+  await ui.click({alertsCloseFound:''});
+  assert.match(ui.html(),/критических/);
+  assert.equal(ui.calls.filter(c=>c.method!=='GET').length,0);
+  await ui.click({caSubmit:''});
+  assert.deepEqual(ui.last('/alerts/bulk-status').payload.filter,
+    {max_id:24,status:'open',severity:'critical',server_id:7,idle_hours:24,rule_id:ui.alert.rule_id});
+});
+
+test('Инциденты сохраняют поиск при опросе и сбрасывают выбор и страницу после смены статуса',async t=>{
+  const ui=await setup(t,'alerts','operator',{prepare:fx=>{
+    Object.assign(fx.routes['/alerts'],{total:60,ssh_summary:{alerts:3,ips:2,nodes:1},
+      groups:[{rule_id:fx.alert.rule_id,count:1}]});
+  }});
+  assert.doesNotMatch(ui.html(),/data-(?:respond-all-ssh|group-exclude)/);
+  const search={focus(){this.focused=true},setSelectionRange(a,b){this.range=[a,b]}};
+  ui.controls.set('[data-afq]',search);
+  document.activeElement={dataset:{afq:''},value:'edge-02',selectionStart:2,selectionEnd:4};
+  await ui.poll();
+  document.activeElement=null;
+  assert.equal(search.focused,true);
+  assert.equal(search.value,'edge-02');
+  assert.deepEqual(search.range,[2,4]);
+
+  await ui.click({alertsNext:''});
+  assert.match(ui.last('/alerts').url,/offset=50/);
+  await ui.send('change',{alertSelect:'24'},{checked:true});
+  assert.match(ui.html(),/data-bulk-resolve-selected/);
+  await ui.send('change',{af:'status'},{value:'ack'});
+  assert.match(ui.last('/alerts').url,/status=ack.*offset=0/);
+  assert.doesNotMatch(ui.html(),/data-bulk-resolve-selected/);
+  await ui.send('change',{af:'status'},{value:'all'});
+  assert.doesNotMatch(ui.last('/alerts').url,/status=/);
+  assert.equal(ui.calls.filter(c=>c.method!=='GET').length,0);
 });

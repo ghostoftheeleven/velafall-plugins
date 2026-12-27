@@ -499,6 +499,26 @@ test('GET /alerts возвращает closable, группы считают clo
   assert.equal(group.critical,1,'критический среди закрытых не учитывается');
 });
 
+test('GET /alerts сохраняет группы и предупреждения об открытых критических инцидентах при фильтрации',async t=>{
+  const {api,db}=fixture(t);
+  seedAlert(db,{ip:'192.0.2.1',sev:'critical'});
+  seedAlert(db,{ip:'192.0.2.2',sev:'critical',status:'resolved'});
+  seedAlert(db,{ip:'192.0.2.3',sev:'critical',rule:'ssh_compromise_suspected'});
+  seedAlert(db,{ip:'192.0.2.4',sev:'high'});
+  const open=await api('get /alerts',{groups:'1',status:'open'});
+  assert.equal(open.total,3);
+  assert.deepEqual(open.groups.map(g=>[g.rule_id,g.count,g.closable,g.critical]),[
+    ['ssh_bruteforce',2,2,1],['ssh_compromise_suspected',1,1,1],
+  ]);
+  // Группы учитывают остальные фильтры, но позволяют переключаться между правилами.
+  const filtered=await api('get /alerts',{groups:'1',status:'open',severity:'critical',
+    server_id:'1',rule_id:'ssh_bruteforce',q:'192.0.2.'});
+  assert.equal(filtered.total,1);
+  assert.deepEqual(filtered.groups.map(g=>[g.rule_id,g.count,g.critical]),[
+    ['ssh_bruteforce',1,1],['ssh_compromise_suspected',1,1],
+  ]);
+});
+
 test('клиент: «Проверить все» опрашивает ноды по очереди и переносит ошибки',async t=>{
   const refreshes=[];
   const toasts=[];

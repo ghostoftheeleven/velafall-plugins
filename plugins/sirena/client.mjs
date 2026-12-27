@@ -344,6 +344,26 @@ const STUDIO_CSS = `
 .sirena-v2 :where(pre) {white-space:pre-wrap; overflow-wrap:anywhere; max-height:22rem; font-size:.8125rem; min-width:0}
 .sirena-v2 :where([data-modal-backdrop]) {overscroll-behavior:contain}
 .sv-area {container-type:inline-size}
+.sv-area [data-sv-field=entity-kind] {flex:0 1 11rem}
+.sv-tool {display:grid; grid-template-columns:2.5rem minmax(0,1fr) 1rem; align-items:center; text-align:left; gap:.875rem; width:100%; min-height:5.25rem; padding:.875rem; background:transparent; color:var(--color-ink)}
+.sv-tool + .sv-tool {border-top:1px solid var(--color-line)}
+.sv-tool:hover,.sv-tool:focus-visible {background:var(--color-soft)}
+.sv-tool-icon {display:grid; place-items:center; height:2.5rem; border-radius:.625rem; background:var(--color-soft); color:var(--color-brand)}
+.sv-tool-icon svg {width:1.125rem; height:1.125rem}
+.sv-tool strong {font-weight:550}
+.sv-tool::after {content:""; width:.5rem; height:.5rem; transform:rotate(45deg); border:solid var(--color-faint); border-width:1.5px 1.5px 0 0}
+.sv-tool:hover::after {border-color:var(--color-brand)}
+.sv-tools {padding:0; border-radius:.875rem; background:var(--color-card); border:1px solid var(--color-line)}
+.sv-tools > :first-child {border-radius:.875rem .875rem 0 0}
+.sv-tools > :last-child {border-radius:0 0 .875rem .875rem}
+.sv-refresh {display:inline-flex; justify-content:center; align-items:center; min-height:2.5rem; min-width:2.5rem; gap:.45rem; color:var(--color-muted); font-size:.8125rem; border-radius:.5rem; padding:0 .5rem}
+.sv-refresh:hover {background:var(--color-soft); color:var(--color-ink)}
+.sv-refresh[aria-pressed]::before {content:""; width:.4rem; height:.4rem; border-radius:50%; background:var(--color-faint)}
+.sv-refresh[aria-pressed=true]::before {background:var(--color-ok)}
+.sv-panel.sv-start {display:flex; flex-direction:column; align-items:center; gap:1rem; text-align:center; padding:clamp(1rem,5cqi,3rem)}
+.sv-start .sv-wrap {justify-content:center}
+.sv-start .sv-link {margin:0}
+.sv-start p {max-width:31rem; color:var(--color-muted); line-height:1.6}
 .sv-stack {display:flex; min-width:0; flex-direction:column; gap:1rem}
 .sv-stack.sv-tight {gap:.6rem}
 .sv-wrap,.sv-between {display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; min-width:0}
@@ -424,13 +444,32 @@ const STUDIO_CSS = `
 .sv-trace .sv-arrow {justify-self:center; width:7px; height:7px; border-right:1.5px solid var(--color-muted); border-bottom:1.5px solid var(--color-muted); transform:rotate(-45deg)}
 .sv-trace [aria-pressed=true] .sv-arrow {transform:rotate(45deg); border-color:var(--tone)}
 .sv-trace-detail {background:var(--color-paper); padding:.85rem; border-radius:.75rem}
+.sv-alerts .sv-alert-bar {gap:.375rem}
+.sv-alerts .sv-query {display:grid; grid-template-columns:minmax(0,11rem) minmax(0,1fr); gap:.5rem; min-width:0; flex:1 1 24rem}
+.sv-alerts .sv-query > * {min-height:2.5rem}
+.sv-alerts .sv-alert-bar > details {border:1px solid var(--color-line); border-radius:.5rem; background:var(--color-soft); padding:0 .65rem}
+.sv-alerts .sv-alert-bar > details[open] {flex-basis:100%; background:var(--color-card)}
+.sv-alerts .sv-alert-bar > details > summary {font-size:.8125rem; color:var(--color-muted); font-weight:500; line-height:1.25rem}
+.sv-alerts .sv-alert-bar > details:is([open],:hover) > summary,
+.sv-alerts .sv-filtered > details[data-panel="alert-filters"] > summary {color:var(--color-brand)}
+.sv-alerts [data-alerts-clear-rule] {min-height:2.5rem; max-width:100%; text-align:left}
 @container(max-width:46rem) {
+  .sv-alerts .sv-query {flex-basis:100%; grid-template-columns:minmax(0,min(54%,12rem)) minmax(0,1fr)}
+  .sv-alerts .sv-alert-bar > details:not([open]) {flex:1 1 auto; padding-inline:.375rem}
+  .sv-alerts .sv-alert-bar > details > summary {font-size:.75rem; text-align:center}
   .sv-pair,.sv-aside {grid-template-columns:minmax(0,1fr)}
   .sv-lookup {grid-template-columns:repeat(2,minmax(0,1fr))}
   .sv-lookup > :nth-child(3) {grid-column:1/-1}
   .sv-lookup > :last-child {grid-column:1/-1; justify-self:start}
 }
 @container(max-width:35rem) {
+  .sv-area:is([data-sv-section=overview],[data-sv-section=alerts]) > header h2 {display:none}
+  .sv-area:is([data-sv-section=overview],[data-sv-section=alerts]) > header .sv-actions {width:100%}
+  .sv-area > header :is([data-nav=security],[data-open-new-case]) {margin-inline-start:auto}
+  .sv-area[data-sv-section=entities] > header .sv-group {width:auto; flex:1}
+  .sv-area[data-sv-section=entities] > header .sv-group button {padding-inline:.35rem}
+  .sv-area > header .sv-actions:not(:has(button)) {display:none}
+  .sv-area[data-sv-section=entities] [data-sv-field=entity-kind] {flex-basis:100%}
   .sv-panel {padding:.8rem}
   .sv-group {width:100%}
   .sv-group button,.sv-quick {min-height:2.5rem}
@@ -594,9 +633,22 @@ const SECTIONS = [
   { id: 'ports', label: 'Порты' },
   { id: 'fail2ban', label: 'Fail2ban' },
   { id: 'response', label: 'Реагирование' },
+  { id: 'manage', label: 'Управление' },
 ];
 
 const OPERATOR_SECTIONS = new Set(['overview','alerts','events','entities']);
+const MANAGEMENT = [
+  ['Серверы и данные', [
+    ['nodes', 'server', 'Серверы и агенты', 'Подключение, сбор событий и аудит защиты'],
+    ['ports', 'activity', 'Открытые порты', 'Сетевые службы и изменения на серверах'],
+    ['sources', 'logs', 'Источники и хранение', 'Состояние сбора, импорт журналов и архивы'],
+  ]],
+  ['Защита', [
+    ['rules', 'search', 'Правила обнаружения', 'Условия срабатывания, шаблоны и проверка на истории'],
+    ['response', 'ban', 'Блокировки и исключения', 'IP-адреса, автоматизация SSH и уведомления'],
+    ['fail2ban', 'shield', 'Fail2ban', 'Состояние службы и заблокированные адреса'],
+  ]],
+];
 
 const EMPTY_EVENTS_FILTER = {
   server_id: '',
@@ -634,7 +686,7 @@ export function mount(container, ctx) {
   let nodesRequest;
   const isAdmin = () => sessionRole === 'admin';
   const canRead = () => isAdmin() || (sessionRole === 'operator' && OPERATOR_SECTIONS.has(section));
-  const shouldPoll = () => canRead() && section !== 'rules' && section !== 'sources' && section !== 'entities'
+  const shouldPoll = () => canRead() && !['rules','sources','entities','manage'].includes(section)
     && !(section === 'events' && eventView === 'hunt');
 
   const security = { priority: '', data: null, request: 0, page: 0, kind: 'daily', report: 'daily', node: '', hours: {} };
@@ -1129,34 +1181,51 @@ export function mount(container, ctx) {
 
   // ---------- Шапка и навигация ----------
 
+  function renderManagement() {
+    return `<nav aria-label="Управление Сиреной" class="sv-pair">${MANAGEMENT.map(([title,items])=>`
+      <section class="sv-stack sv-tight">
+        <h3 class="sv-title">${title}</h3>
+        <div class="sv-tools">${items.map(([id,glyph,label,description])=>`
+          <button type="button" class="sv-tool btn-press" data-nav="${id}">
+            <span class="sv-tool-icon">${icon(glyph,'')}</span>
+            <span><strong>${label}</strong><span class="sv-caption">${description}</span></span>
+          </button>`).join('')}</div>
+      </section>`).join('')}</nav>`;
+  }
+
   function renderTopbar() {
+    if (section === 'manage') return '';
     const titles = {
-      overview: 'Безопасность серверов', security: 'Центр безопасности', analytics: 'Аналитика',
-      alerts: 'Инциденты безопасности', events: 'Лента событий', ports: 'Порты нод',
-      nodes: 'Серверы и агенты', response: 'Реагирование и правила',
-      entities: 'Объекты', rules:'Правила обнаружения', sources:'Источники и хранение', fail2ban:'Fail2ban на нодах',
+      overview: 'Состояние защиты', security: 'Отчёты и аудит', analytics: 'Аналитика',
+      alerts: 'Инциденты безопасности', ports: 'Порты нод',
+      nodes: 'Серверы и агенты', response: 'Блокировки и исключения',
+      rules:'Правила обнаружения', sources:'Источники и хранение', fail2ban:'Fail2ban на нодах',
     };
     let primary = '';
+    if (section === 'overview' && isAdmin()) primary = `<button type="button" data-nav="security" class="${BTN}">${icon('logs', 'h-4 w-4')}Отчёты и аудит</button>`;
     if (!ctx.readOnly) {
-      if (section === 'alerts') primary = `<button type="button" data-open-new-case class="${BTN_PRIMARY}">Новое расследование</button>`;
+      if (section === 'alerts') primary = `<button type="button" data-open-new-case class="${BTN_PRIMARY}">Новое дело</button>`;
       if (section === 'rules' && !detection.editor) primary = svBtn('rule-new','Создать правило','',BTN_PRIMARY);
       if (section === 'ports') primary = `<button type="button" data-ports-scan-all class="${BTN_PRIMARY}" ${isBusy('ports-scan') ? 'disabled' : ''}>${isBusy('ports-scan') ? 'Сканирование…' : 'Сканировать все ноды'}</button>`;
       if (section === 'nodes' && nodes.length) primary = `<button type="button" data-hygiene-scan-all class="${BTN_PRIMARY}" ${isBusy('hygiene-all') ? 'disabled' : ''}>${isBusy('hygiene-all') ? 'Проверка…' : 'Аудит Linux'}</button>`;
     }
     const infrastructure = [['sources','Источники'],['nodes','Ноды'],['ports','Порты'],['fail2ban','Fail2ban']];
-    const subnav = infrastructure.some(([id])=>id===section)
+    const subnav = ctx.sectionParent === 'manage'
+      ? '<div><button class="sv-link" type="button" data-nav="manage">← Управление</button></div>'
+      : infrastructure.some(([id])=>id===section)
       ? `<nav class="sv-wrap" aria-label="Инфраструктура">${infrastructure.map(([id,name])=>
         `<button class="${section===id?BTN_PRIMARY:BTN}" type="button" data-nav="${id}" ${section===id?'aria-current="page"':''}>${name}</button>`).join('')}</nav>`
-      : section==='analytics'?`<div><button class="sv-link" type="button" data-nav="overview">← К сводке</button></div>`:'';
+      : ['analytics','security'].includes(section)?`<div><button class="sv-link" type="button" data-nav="overview">← К сводке</button></div>`:'';
     return `${subnav}<header class="flex flex-wrap items-center justify-between gap-3">
-      <h2 class="text-xl font-semibold text-ink">${section === 'events' && eventView === 'hunt' ? 'Охота за угрозами' : section === 'overview' ? 'Что требует внимания' : titles[section]}</h2>
-      <div class="flex flex-wrap items-center gap-2">
+      ${section === 'events' || section === 'entities' ? renderSearchModes() :
+        `<h2 class="text-xl font-semibold text-ink">${titles[section]}</h2>`}
+      <div class="sv-actions">
         ${shouldPoll() ? `
-        <button type="button" data-toggle-autorefresh class="${BTN} ${autoRefresh ? 'text-brand' : ''}" aria-pressed="${autoRefresh}" aria-label="Автообновление каждые 15 секунд">
-          Автообновление ${autoRefresh ? '15 с' : 'выкл'}
+        <button type="button" data-toggle-autorefresh class="sv-refresh btn-press" aria-pressed="${autoRefresh}" aria-label="Автообновление каждые 15 секунд" title="Автообновление каждые 15 секунд">
+          Авто ${autoRefresh ? '15 с' : 'выкл'}
         </button>` : ''}
-        ${section === 'events' && eventView === 'hunt' || section === 'rules' && detection.editor ? '' :
-          `<button type="button" data-refresh class="${BTN}" ${loading ? 'disabled' : ''}>${icon('refresh', 'h-4 w-4')}Обновить</button>`}
+        ${section === 'events' && eventView === 'hunt' || section === 'entities' && !entity.selected || section === 'rules' && detection.editor ? '' :
+          `<button type="button" data-refresh class="sv-refresh btn-press" aria-label="Обновить" title="Обновить" ${loading ? 'disabled' : ''}>${icon('refresh', 'h-4 w-4')}</button>`}
         ${primary}
       </div>
     </header>`;
@@ -1510,26 +1579,27 @@ export function mount(container, ctx) {
     const total = num(s.total_nodes);
 
     const pulse = overview.sirena || {};
-    if (installed === 0 && !overview.windows?.length && !s.events_24h && !list(pulse.priority).length && !list(pulse.signals).length && !s.open_alerts) {
-      return `<div class="bg-card border border-line rounded-2xl p-6 text-center space-y-4">
-        <div class="flex justify-center text-info">${icon('shield', 'h-4 w-4')}</div>
-        <div class="text-lg font-semibold text-ink">Подключите первый сервер</div>
-        <div class="text-sm text-muted" style="max-width:36rem;margin:0 auto;">
-          Подключите агент Windows для мониторинга защиты или Linux для сбора событий и реагирования.
+    if (installed === 0 && !overview.windows?.length && !s.events_24h && !list(pulse.priority).length && !list(pulse.signals).length
+      && !s.open_alerts && !pulse.storage_paused && !pulse.gaps && !pulse.lagging && !pulse.undelivered) {
+      if (!isAdmin()) return `<section class="sv-panel sv-start">
+        <h3 class="sv-title">Для сводки пока нет данных</h3>
+        <p>Здесь появятся приоритетные инциденты и события за сутки. Ранее открытые дела можно найти в инцидентах.</p>
+        <button type="button" data-nav="alerts" class="${BTN}">Открыть инциденты</button>
+      </section>`;
+      return `<section class="sv-panel sv-start">
+        <h3 class="text-lg font-semibold text-ink">Подключите первый сервер</h3>
+        <p>Выберите сервер Linux для сбора событий или хост Windows для проверки состояния защиты.</p>
+        <button type="button" data-nav="nodes" class="${BTN_PRIMARY}">${icon('server', 'h-4 w-4')}Выбрать сервер</button>
+        <div class="sv-wrap">
+          ${svBtn('sources','Импортировать журнал','import','sv-link')}
+          ${svBtn('sources','Открыть дело .sirena','package','sv-link')}
         </div>
-        <div class="flex justify-center">
-          ${isAdmin() ? `<div class="sv-wrap">
-            <button type="button" data-nav="nodes" class="${BTN_PRIMARY}">${icon('server', 'h-4 w-4')}Выбрать сервер</button>
-            ${svBtn('sources','Импортировать журнал','import')}
-            ${svBtn('sources','Открыть архив .sirena','package')}
-          </div>` : '<button type="button" data-nav="alerts" class="'+BTN+'">Открыть инциденты</button>'}
-        </div>
-      </div>`;
+      </section>`;
     }
 
     const kpis = `<div class="grid grid-cols-2 lg:grid-cols-4 rounded-xl overflow-hidden border border-line" style="background:var(--color-line);gap:1px">
       ${statCard('Открытые инциденты', fmtNum(s.open_alerts), `Критических ${num(s.critical_alerts)}, высоких ${num(s.high_alerts)}`, 'alert', num(s.critical_alerts) ? 'text-bad' : num(s.open_alerts) ? 'text-warn' : 'text-ok', 'alerts')}
-      ${statCard('Активные агенты Linux', `${running} / ${installed}`, `Всего нод в панели ${total}`, 'server', running === installed ? 'text-ok' : 'text-warn', isAdmin() ? 'nodes' : '')}
+      ${statCard('Агенты Linux', `${running} / ${installed}`, `Всего серверов в панели ${total}`, 'server', running === installed ? 'text-ok' : 'text-warn', isAdmin() ? 'nodes' : '')}
       ${statCard('События за 24 ч', fmtNum(s.events_24h), 'По времени события', 'activity', 'text-info', 'events')}
       ${statCard('Заблокировано IP', fmtNum(s.active_blocks), 'Активные блокировки', 'ban', 'text-muted', isAdmin() ? 'response' : '')}
     </div>`;
@@ -1609,7 +1679,7 @@ export function mount(container, ctx) {
     const priority = Array.isArray(pulse.priority) ? pulse.priority : list(overview.recent_alerts);
     const queue = `<section class="sv-panel sv-stack">
       <div class="sv-between">
-        <h3 class="sv-title">В первую очередь</h3>
+        <h3 class="sv-title">Приоритетные инциденты</h3>
         <button type="button" data-nav="alerts" class="sv-link">Все инциденты →</button>
       </div>
       <div class="sv-list">${priority.length ? priority.slice(0,6).map(a => `<button type="button" class="sv-priority btn-press" data-open-case="${num(a.id)}">
@@ -1617,12 +1687,10 @@ export function mount(container, ctx) {
           <span>
             <strong>${esc(a.title || 'Инцидент')}</strong>
             <span class="sv-caption">${esc([a.server_name || nodeName(a.server_id),a.src_ip,a.status && ALERT_STATUS_LABEL[a.status],a.last_seen_at && fmtAgo(a.last_seen_at)].filter(Boolean).join(' · '))}</span>
-            ${a.reason ? `<span class="sv-caption">${esc(a.reason)}</span>` : ''}
+            ${a.reason && a.reason !== a.title ? `<span class="sv-caption">${esc(a.reason)}</span>` : ''}
           </span>
           ${a.risk != null ? sevBadge(a.severity) : '→'}
         </button>`).join('') : empty('Открытых инцидентов нет.')}</div>
-      <div class="sv-wrap">${svBtn('hunt-open','Искать события','','sv-link')}
-        ${isAdmin() ? svBtn('sources','Открыть архив .sirena','package','sv-link') : ''}</div>
     </section>`;
     const issues = [
       ['Разрывов в данных',pulse.gaps,'quality'],['Отстающих источников',pulse.lagging,'quality'],
@@ -2104,15 +2172,19 @@ export function mount(container, ctx) {
     switchStudio('events', {hunt:{q, ...options, caseId}});
   }
 
+  function renderSearchModes() {
+    const modes = [['hunt','Запрос'],['entities','Объекты']];
+    if (isAdmin() || (section === 'events' && eventsState.filter.alert_id)) modes.unshift(['feed','Лента событий']);
+    return svTabs('event-view','Режим поиска',modes,section === 'entities' ? 'entities' : eventView);
+  }
+
   function renderEventWorkspace() {
-    const choices = isAdmin() || eventsState.filter.alert_id
-      ? svTabs('event-view','Режим поиска',[['feed','Лента'],['hunt','Охота']],eventView) : '';
     const back = eventView === 'hunt' && hunt.caseId
       ? `<button type="button" class="${BTN}" data-open-case="${num(hunt.caseId)}">← Вернуться к делу #${num(hunt.caseId)}</button>` : '';
     return `<div class="sv-stack">
-      <div class="sv-between">${choices}${back}
-        ${sessionRole === 'operator' ? help('Режим оператора. Чувствительные поля скрыты.') : ''}
-      </div>
+      ${back || sessionRole === 'operator' ? `<div class="sv-between">${back}
+        ${sessionRole === 'operator' ? help('Чувствительные поля скрыты для оператора.') : ''}
+      </div>` : ''}
       ${eventView === 'feed' ? renderEvents() : renderHunt()}
     </div>`;
   }
@@ -2364,7 +2436,6 @@ export function mount(container, ctx) {
       if (hint) editQuery(hint.q);
       return;
     }
-    if (action === 'hunt-open') { openHunt(''); return; }
     if (action === 'hunt-event') {
       const item = hunt.result?.events?.[num(value)];
       if (item) {
@@ -2538,13 +2609,12 @@ export function mount(container, ctx) {
       </div>`;
     }
     return `<div class="sv-stack">
-      <div class="sv-between">
-        ${svTabs('entity-kind','Тип объекта',rowsOf(ENTITY_LABELS),kind)}${span}
-      </div>
       <section class="sv-panel sv-stack">
         <div class="sv-wrap">
-          <input class="${INPUT_CLS} sv-grow" data-sv-field="entity-q" value="${esc(q)}" maxlength="128" type="search" aria-label="Поиск объектов" placeholder="${esc(ENTITY_LABELS[kind])} · поиск по значению" />
+          <select class="${INPUT_CLS}" aria-label="Тип объекта" data-sv-field="entity-kind">${svOptions(rowsOf(ENTITY_LABELS),kind)}</select>
+          <input class="${INPUT_CLS} sv-grow" data-sv-field="entity-q" value="${esc(q)}" maxlength="128" type="search" aria-label="Поиск объектов" placeholder="Поиск по значению" />
           ${svBtn('entity-search','Найти','',BTN_PRIMARY,loading)}
+          ${span}
           ${back}
         </div>
         <div class="sv-between"><h3 class="sv-title">Объекты · ${fmtNum(data?.total)}</h3>
@@ -3267,7 +3337,7 @@ export function mount(container, ctx) {
     return `<div class="sv-stack">
       <section class="sv-panel sv-stack">
         <div><h3 class="sv-title">Загрузить журнал</h3>
-          ${help('До 256 КиБ и 1 000 строк в UTF-8 на файл. Всего до 100 загрузок и 25 000 строк. Записи доступны в Охоте и при проверке правил. Они не запускают уведомления или реагирование.')}</div>
+          ${help('До 256 КиБ и 1 000 строк в UTF-8 на файл. Всего до 100 загрузок и 25 000 строк. Записи доступны в поиске и при проверке правил. Они не запускают уведомления или реагирование.')}</div>
         <div class="sv-columns">
           ${svField('source-name','Название загрузки',name,null,'maxlength="100" placeholder="Журнал сервера за 18 декабря"')}
           ${svField('source-format','Формат',format,rowsOf(formats))}
@@ -3384,7 +3454,7 @@ export function mount(container, ctx) {
             ${help('Скачайте инструмент и откройте терминал в папке с обоими файлами. Укажите имя своего архива вместо case.sirena. Для запуска нужен Node.js 22.13 или новее.')}</div>
           <code class="sv-snippet">node standalone.mjs open case.sirena</code>
           ${disclosure(container,'standalone-help','Поиск и проверка правил локально',`<div class="sv-stack sv-tight">
-            ${help('Для Охоты укажите имя своего журнала или дела. Остальные параметры доступны через --help.')}
+            ${help('Для поиска укажите имя своего журнала или дела. Остальные параметры доступны через --help.')}
             <code class="sv-snippet">node standalone.mjs hunt log.jsonl --q "event.type = ssh_login LAST 7d"</code>
             ${help('В редакторе правил нажмите «Скачать правило JSON» и положите rule.json рядом с журналом.')}
             <code class="sv-snippet">node standalone.mjs replay log.jsonl --rule rule.json</code>
@@ -3572,6 +3642,10 @@ export function mount(container, ctx) {
     const key = el.dataset.svField;
     const value = el.type==='checkbox' ? Boolean(el.checked) : el.value;
     if (key === 'entity-q') { entity.q = value; return; }
+    if (key === 'entity-kind' && changed && Object.hasOwn(ENTITY_LABELS,value)) {
+      void onStudioAction({sv:'entity-kind',value},el);
+      return;
+    }
     if (key === 'query' || key.startsWith('hunt-')) {
       if (key === 'hunt-name') { hunt.name = value; return; }
       if (key === 'hunt-field') {
@@ -3612,6 +3686,16 @@ export function mount(container, ctx) {
     if (disposed || !canRead() || el?.disabled) return;
     try {
       if (action === 'event-view') {
+        if (value === 'entities') {
+          if (section !== 'entities') navigate('entities');
+          return;
+        }
+        if (value !== 'hunt' && (value !== 'feed' || (!isAdmin() && !eventsState.filter.alert_id))) return;
+        if (section === 'entities') {
+          if (value === 'hunt') openHunt('');
+          else openEventsWithFilter({});
+          return;
+        }
         if (eventView === value) return;
         eventView = value;
         if (value==='hunt' && !hunt.committed && !hunt.q) {
@@ -3680,7 +3764,7 @@ export function mount(container, ctx) {
     const advanced = [f.category, f.src_ip, f.username, f.from, f.to].filter(Boolean).length;
     const filterBar = `<div class="space-y-2">
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
-        <input data-f="q" value="${esc(f.q)}" placeholder="Поиск: текст, процесс, IP, #инцидент" aria-label="Поиск событий" class="lg:col-span-2 ${INPUT_CLS}" />
+        <input data-f="q" value="${esc(f.q)}" placeholder="Текст, процесс, IP, #инцидент" aria-label="Поиск событий" class="lg:col-span-2 ${INPUT_CLS}" />
         <select data-f="server_id" aria-label="Сервер" class="${INPUT_CLS}">${nodeOptions}</select>
         <select data-f="severity" aria-label="Критичность" class="${INPUT_CLS}">${sevOptions}</select>
       </div>
@@ -3768,18 +3852,17 @@ export function mount(container, ctx) {
   function renderAlerts() {
     const f = alertsState.filter;
     const c = alertsState.counts;
-    const pill = (id, label, n) => {
-      const active = f.status === id;
-      const cls = active ? 'bg-brand text-on-accent font-bold' : 'border border-line bg-soft text-muted';
-      return `<button type="button" data-alert-status="${id}" aria-pressed="${active}" class="min-h-10 inline-flex items-center rounded-lg px-3 text-xs btn-press ${cls}">${esc(label)}${n != null ? ` (${fmtNum(n)})` : ''}</button>`;
-    };
-    const nodeOptions = ['<option value="">Все ноды</option>']
+    const statusOptions = [
+      ['open','Открытые'], ['investigating','Расследование'], ['ack','В работе'], ['contained','Локализованы'],
+      ['resolved','Решённые'], ['false_positive','Ложные'], ['all','Все статусы'],
+    ].map(([id,label]) => `<option value="${id}"${f.status === id ? ' selected' : ''}>${label}${id === 'all' ? '' : ` (${fmtNum(c[id])})`}</option>`).join('');
+    const nodeOptions = ['<option value="">Все серверы</option>']
       .concat(nodes.map((n) => `<option value="${Number(n.server_id)}" ${String(f.server_id) === String(n.server_id) ? 'selected' : ''}>${esc(n.name || n.host || `#${n.server_id}`)}</option>`)).join('');
     const sevOptions = ['<option value="">Любая критичность</option>']
       .concat(Object.keys(SEV_LABEL).map((s) => `<option value="${s}" ${f.severity === s ? 'selected' : ''}>${esc(SEV_LABEL[s])}</option>`)).join('');
 
-    const f2bInactive = isAdmin() && alertsState.f2bSummary && num(alertsState.f2bSummary.inactive) > 0
-      ? `<div class="text-xs text-muted flex items-center gap-1 flex-wrap">Fail2ban не защищает нод: <span class="font-mono tabular-nums text-warn">${fmtNum(alertsState.f2bSummary.inactive)}</span> · <button type="button" data-nav="fail2ban" class="sv-link">Открыть Fail2ban →</button></div>`
+    const f2bInactive = isAdmin() && num(alertsState.f2bSummary?.inactive) > 0
+      ? `<button type="button" data-nav="fail2ban" class="sv-link">Проверить Fail2ban · ${fmtNum(alertsState.f2bSummary.inactive)} →</button>`
       : '';
 
     const ruleLabel = (ruleId, sample = '') => {
@@ -3788,7 +3871,7 @@ export function mount(container, ctx) {
     const groupsBlock = alertsState.groups.length
       ? `<div class="bg-card border border-line rounded-2xl p-4 space-y-2">
         <div class="text-sm font-semibold text-ink">Группы по правилам</div>
-        <div class="space-y-2">${alertsState.groups.map((g) => `<div class="flex items-center justify-between gap-2 flex-wrap border border-line rounded-xl px-3 py-2">
+        <div class="sv-scroll space-y-2" data-sv-scroll="alert-groups">${alertsState.groups.map((g) => `<div class="flex items-center justify-between gap-2 flex-wrap border border-line rounded-xl px-3 py-2">
           <div class="min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
               <span class="text-sm font-medium text-ink break-all">${esc(ruleLabel(g.rule_id, g.label))}</span>
@@ -3796,7 +3879,7 @@ export function mount(container, ctx) {
             </div>
             <div class="text-xs text-muted mt-0.5">Инцидентов: <span class="font-mono tabular-nums">${fmtNum(g.count)}</span>${num(g.critical) ? ` · критических: <span class="font-mono tabular-nums text-bad">${fmtNum(g.critical)}</span>` : ''} · IP: <span class="font-mono tabular-nums">${fmtNum(g.ips)}</span> · нод: <span class="font-mono tabular-nums">${fmtNum(g.servers)}</span></div>
           </div>
-          <div class="flex items-center gap-2 flex-wrap shrink-0">
+          <div class="sv-wrap">
             <button type="button" data-group-show="${esc(g.rule_id)}" class="${BTN}">Показать</button>
             ${ctx.readOnly || !num(g.closable ?? g.count) ? '' : `<button type="button" data-group-close="${esc(g.rule_id)}" class="${BTN}">Закрыть группу</button>`}
             ${isAdmin() ? `<button type="button" data-group-exclude="${esc(g.rule_id)}" class="${BTN}">Исключить</button>` : ''}
@@ -3805,11 +3888,12 @@ export function mount(container, ctx) {
       </div>`
       : '';
 
-    const sshBar = isAdmin() && f.status === 'open' && alertsState.sshSummary
+    const ssh = isAdmin() && f.status === 'open' && alertsState.sshSummary;
+    const sshBar = ssh
       ? `<div class="bg-card border border-line rounded-2xl p-4 flex items-center gap-3 flex-wrap" style="border-left:3px solid var(--color-warn);">
         <div class="min-w-0 flex-1">
-          <div class="text-sm font-semibold text-ink">Перебор SSH</div>
-          <div class="text-xs text-muted mt-0.5">${fmtNum(alertsState.sshSummary.alerts)} открытых · ${fmtNum(alertsState.sshSummary.ips)} уникальных IP · нод: ${fmtNum(alertsState.sshSummary.nodes)}</div>
+          <div class="text-sm font-semibold text-ink">Все открытые переборы SSH без учёта фильтров</div>
+          <div class="text-xs text-muted mt-0.5">Инцидентов · ${fmtNum(ssh.alerts)} · IP · ${fmtNum(ssh.ips)} · серверов · ${fmtNum(ssh.nodes)}</div>
         </div>
         <button type="button" data-respond-all-ssh class="${BTN_BAD}">${icon('ban', 'h-4 w-4')}Реагировать на все и закрыть</button>
       </div>`
@@ -3818,34 +3902,42 @@ export function mount(container, ctx) {
     const selCount = selectedAlerts.size;
     const selectableOnPage = alertsState.alerts.filter((a) => !ALERT_CLOSED.has(String(a.status))).map((a) => Number(a.id));
     const allPageSelected = selectableOnPage.length > 0 && selectableOnPage.every((id) => selectedAlerts.has(id));
-    const selBar = !ctx.readOnly && selectableOnPage.length
-      ? `<div class="bg-card border border-line rounded-2xl p-3 flex items-center gap-2 flex-wrap">
-        <button type="button" data-alerts-select-page="${allPageSelected ? '0' : '1'}" class="${BTN}">${allPageSelected ? 'Снять выбор страницы' : 'Выбрать все на странице'}</button>
-        ${selCount ? `<span class="text-sm text-ink">Выбрано: <span class="font-mono tabular-nums">${fmtNum(selCount)}</span></span>
+    const selBar = !ctx.readOnly && selCount
+      ? `<div class="sv-wrap">
+        <span class="text-sm text-ink" role="status">Выбрано · <span class="font-mono tabular-nums">${fmtNum(selCount)}</span></span>
         ${isAdmin() && alertsState.alerts.some((a) => selectedAlerts.has(Number(a.id)) && a.rule_id === 'ssh_bruteforce' && a.src_ip && isLinux(a))
           ? `<button type="button" data-respond-selected class="${BTN_BAD}">${icon('ban', 'h-4 w-4')}Реагировать и закрыть</button>` : ''}
         <button type="button" data-bulk-resolve-selected class="${BTN}">Закрыть выбранные</button>
-        <button type="button" data-alerts-clear-selection class="${BTN}">Снять выбор</button>` : ''}
+        <button type="button" data-alerts-clear-selection class="${BTN}">Снять выбор</button>
       </div>`
       : '';
 
-    const idleOptions = [['', 'Без новых событий: любые'], ['24', '24 часа'], ['168', '7 дней']]
+    const idleOptions = [['', 'Любой срок'], ['24', '24 часа'], ['168', '7 дней']]
       .map(([v, label]) => `<option value="${v}" ${String(f.idle_hours) === v ? 'selected' : ''}>${label}</option>`).join('');
-    const filterBar = `<div class="flex items-center gap-2 flex-wrap">
-      ${pill('open', 'Открытые', c.open)}
-      ${pill('investigating', 'Расследование', c.investigating || 0)}
-      ${pill('ack', 'В работе', c.ack)}
-      ${pill('contained', 'Локализованы', c.contained || 0)}
-      ${pill('resolved', 'Решённые', c.resolved)}
-      ${pill('false_positive', 'Ложные', c.false_positive || 0)}
-      ${pill('all', 'Все', null)}
-      <select aria-label="Критичность" data-af="severity" class="${INPUT_CLS}" style="width:auto;max-width:100%">${sevOptions}</select>
-      <select aria-label="Сервер" data-af="server_id" class="${INPUT_CLS}" style="width:auto;max-width:100%">${nodeOptions}</select>
-      <select aria-label="Без новых событий" data-af="idle_hours" class="${INPUT_CLS}" style="width:auto;max-width:100%">${idleOptions}</select>
-      <input type="search" data-afq value="${esc(f.q || '')}" maxlength="200" placeholder="Поиск: заголовок, IP, пользователь, нода" aria-label="Поиск инцидентов" class="${INPUT_CLS}" style="max-width:16rem" />
-      ${f.rule_id ? `<span class="inline-flex items-center gap-1 rounded-lg bg-info-soft text-info px-2 py-1 text-xs">Правило: <span class="font-mono">${esc(f.rule_id)}</span><button type="button" data-alerts-clear-rule class="btn-press" aria-label="Сбросить фильтр правила">×</button></span>` : ''}
-      ${ctx.readOnly || ALERT_CLOSED.has(String(f.status)) ? '' : `<button type="button" data-alerts-close-found class="${BTN}" ${!alertsState.closable ? 'disabled' : ''}>Закрыть найденные (${fmtNum(alertsState.closable)})</button>`}
+    const activeFilters = [f.severity, f.server_id, f.idle_hours].filter(Boolean).length;
+    const filters = `<div class="sv-columns">
+      <label class="sv-label">Критичность<select data-af="severity" class="${INPUT_CLS}">${sevOptions}</select></label>
+      <label class="sv-label">Сервер<select data-af="server_id" class="${INPUT_CLS}">${nodeOptions}</select></label>
+      <label class="sv-label">Без новых событий<select data-af="idle_hours" class="${INPUT_CLS}">${idleOptions}</select></label>
     </div>`;
+    const bulk = ctx.readOnly || ALERT_CLOSED.has(f.status) ? '' : `<div class="sv-wrap">
+      ${selectableOnPage.length ? `<button type="button" data-alerts-select-page="${allPageSelected ? '0' : '1'}" class="${BTN}">${allPageSelected ? 'Снять выбор страницы' : 'Выбрать все на странице'}</button>` : ''}
+      <button type="button" data-alerts-close-found class="${BTN}" ${!alertsState.closable ? 'disabled' : ''}>Закрыть найденные (${fmtNum(alertsState.closable)})</button>
+    </div>${sshBar}`;
+    const filterBar = `<div class="sv-alert-bar sv-wrap${activeFilters ? ' sv-filtered' : ''}">
+      <div class="sv-query">
+        <select aria-label="Статус инцидентов" title="Количество по статусам без учёта фильтров" data-af="status" class="${INPUT_CLS}">${statusOptions}</select>
+        <input type="search" data-afq value="${esc(f.q || '')}" maxlength="200" placeholder="Поиск" aria-label="Поиск инцидентов" title="Поиск по IP, заголовку, пользователю или серверу" class="${INPUT_CLS}" />
+      </div>
+      ${disclosure(container,'alert-filters',activeFilters ? 'Фильтры · '+activeFilters : 'Фильтры',filters)}
+      ${disclosure(container,'alert-groups','Группы · '+fmtNum(alertsState.groups.length),groupsBlock)}
+      ${disclosure(container,'alert-actions','Действия',bulk)}
+    </div>`;
+    const notices = f.rule_id || ssh || f2bInactive ? `<div class="sv-wrap">
+      ${f.rule_id ? `<button type="button" data-alerts-clear-rule class="btn-press rounded-lg bg-info-soft text-info px-2 text-xs" aria-label="Сбросить фильтр правила ${esc(f.rule_id)}">Правило · ${esc(ruleLabel(f.rule_id))} ×</button>` : ''}
+      ${ssh ? `<span class="text-xs text-warn">Перебор SSH · ${fmtNum(ssh.alerts)}</span>` : ''}
+      ${f2bInactive}
+    </div>` : '';
 
     const card = (a) => {
       const blocked = a.src_ip && a.is_blocked;
@@ -3913,12 +4005,10 @@ export function mount(container, ctx) {
       ? `<div class="bg-card border border-line rounded-2xl p-6 text-center text-sm text-muted">${alertsState.loaded ? 'Инциденты не найдены' : 'Загрузка инцидентов…'}</div>`
       : `<div class="space-y-3">${alertsState.alerts.map(card).join('')}</div>`;
 
-    return `<div class="space-y-4">
-      ${f2bInactive}
-      ${groupsBlock}
-      ${sshBar}
-      ${selBar}
+    return `<div class="sv-alerts sv-stack sv-tight">
       ${filterBar}
+      ${notices}
+      ${selBar}
       ${loadError ? `<div class="bg-bad-soft text-bad rounded-xl p-3 text-sm">${esc(loadError)}</div>` : ''}
       ${list}
       <div class="flex items-center justify-between flex-wrap gap-2">
@@ -5490,7 +5580,7 @@ export function mount(container, ctx) {
         ${ctx.readOnly ? '' : `<div class="border-t border-line pt-3 space-y-2">
           <div class="text-xs font-semibold text-ink">Добавить связанные события в карточку</div>
           ${isAdmin() ? '' : help('Поиск оператора ограничен часом до и после события.')}
-          ${m.searchDone && m.searchTruncated ? help('Проверены 50 последних совпадений. Уточните фильтр или используйте Охоту.') : ''}
+          ${m.searchDone && m.searchTruncated ? help('Проверены 50 последних совпадений. Уточните фильтр или откройте «Поиск → Запрос».') : ''}
           <div class="flex items-center gap-2 flex-wrap">
             <input data-case-ev-search type="text" value="${esc(m.searchQ)}" placeholder="Текст, IP, процесс, пользователь, #инцидент…" class="${INPUT_CLS} flex-1 min-w-44" />
             <select data-case-ev-cat class="${INPUT_CLS}" style="width:auto;min-width:10rem;">${caseCatOptions}</select>
@@ -5750,9 +5840,10 @@ export function mount(container, ctx) {
       return {selector:`[data-sv-field="${active.dataset.svField}"]`, selectionStart:active.selectionStart ?? null, selectionEnd:active.selectionEnd ?? null};
     }
     const blockFilter = active.dataset?.blockSearch !== undefined;
-    if (!blockFilter && !['server_id', 'category', 'severity', 'src_ip', 'username', 'q', 'from', 'to'].includes(key)) return null;
+    const alertSearch = active.dataset?.afq !== undefined;
+    if (!blockFilter && !alertSearch && !['server_id', 'category', 'severity', 'src_ip', 'username', 'q', 'from', 'to'].includes(key)) return null;
     return {
-      selector: blockFilter ? '[data-block-search]' : `[data-f="${key}"]`,
+      selector: blockFilter ? '[data-block-search]' : alertSearch ? '[data-afq]' : `[data-f="${key}"]`,
       value: active.value,
       selectionStart: typeof active.selectionStart === 'number' ? active.selectionStart : null,
       selectionEnd: typeof active.selectionEnd === 'number' ? active.selectionEnd : null,
@@ -5778,6 +5869,7 @@ export function mount(container, ctx) {
     const timeline = section === 'security' ? container.querySelector('[data-timeline] ol') : null;
     const timelineOffset = timeline?.scrollTop || 0;
     const body = !canRead() ? '' : section === 'overview' ? renderOverview()
+      : section === 'manage' ? renderManagement()
       : section === 'security' ? renderSecurity()
       : section === 'events' ? renderEventWorkspace()
       : section === 'entities' ? renderEntities()
@@ -5986,7 +6078,7 @@ export function mount(container, ctx) {
     '[data-nav]', '[data-refresh]', '[data-toggle-autorefresh]', '[data-sv]',
     '[data-events-prev]', '[data-events-next]', '[data-events-reset]', '[data-events-clear-alert]',
     '[data-export]', '[data-event-open]', '[data-filter-ip]', '[data-filter-category]',
-    '[data-alert-status]', '[data-alert-ack]', '[data-alert-resolve]', '[data-alert-reopen]', '[data-alert-exclude]',
+    '[data-alert-ack]', '[data-alert-resolve]', '[data-alert-reopen]', '[data-alert-exclude]',
     '[data-alerts-close-found]', '[data-alerts-clear-rule]', '[data-alerts-select-page]', '[data-ca-submit]',
     '[data-group-show]', '[data-group-close]', '[data-group-exclude]',
     '[data-alerts-prev]', '[data-alerts-next]', '[data-alert-events]',
@@ -6090,6 +6182,7 @@ export function mount(container, ctx) {
       return;
     }
 
+    if (d.nav === 'events' && section === 'overview') { openEventsWithFilter({}); return; }
     if (d.nav) { navigate(d.nav); return; }
     if (el.hasAttribute('data-refresh')) { void loadSection(); return; }
     if (el.hasAttribute('data-toggle-autorefresh')) {
@@ -6174,13 +6267,6 @@ export function mount(container, ctx) {
     }
 
     // Инциденты
-    if (d.alertStatus) {
-      alertsState.filter.status = d.alertStatus;
-      alertsState.filter.offset = 0;
-      selectedAlerts.clear();
-      void loadSection();
-      return;
-    }
     if (d.alertsPrev !== undefined || el.hasAttribute('data-alerts-prev')) {
       alertsState.filter.offset = Math.max(0, alertsState.filter.offset - PAGE_SIZE);
       selectedAlerts.clear();

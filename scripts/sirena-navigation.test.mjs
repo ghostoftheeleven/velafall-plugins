@@ -42,14 +42,14 @@ test('Сирена открывает очередь инцидентов из �
   t.after(() => { dispose(); restore(); });
   await flush();
   const destinations = Array.from(root.innerHTML.matchAll(/data-nav="(\w+)"/g), match => match[1]);
-  assert.deepEqual(destinations.slice(0,4), ['alerts','nodes','events','response']);
+  assert.deepEqual(destinations.slice(0,5), ['security','alerts','nodes','events','response']);
   const target = { closest: () => ({ dataset: { nav: 'alerts' }, hasAttribute: () => false }) };
   root.events.click[0]({ target, stopPropagation() {} });
   await flush();
   assert.deepEqual(visited, ['alerts']);
   assert.match(root.innerHTML, /data-open-new-case[\s\S]*?<\/header>/);
   assert.match(root.innerHTML, /data-open-case="55"[\s\S]*?<details data-panel="response-55"\s+class=[\s\S]*?data-block-ip="192.0.2.1"/);
-  assert.match(root.innerHTML, /data-alert-status="open" aria-pressed="true"/);
+  assert.match(root.innerHTML, /data-af="status"[^>]*><option value="open" selected>/);
 });
 
 test('Midnight проверяет только выбранную ноду, сохраняет форму и скрывает токен при переходе', async t => {
