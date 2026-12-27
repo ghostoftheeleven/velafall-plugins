@@ -10,7 +10,7 @@
       "description": "Полная поддержка протокола AmneziaWG: развёртывание контейнеров amneziawg-go по SSH, параметры обфускации 3.x (Jc/Jmin/Jmax, S1–S4, H1–H4, I1–I5, защита заголовков), горячая синхронизация пиров, запасные UDP-порты, импорт существующих нод и ключей vpn://, автообновляемые подписки (Incy, Hiddify / sing-box, mihomo), мосты-ретрансляторы и партнёрский доступ.",
       "author": "Velafall Team",
       "category": "vpn",
-      "version": "2.7.0",
+      "version": "2.7.1",
       "kind": "runtime",
       "provides": [
         "vpn",
@@ -20,6 +20,14 @@
         "partners"
       ],
       "changelog": [
+        {
+          "version": "2.7.1",
+          "date": "2026-12-27",
+          "changes": [
+            "Установщик полностью читает длинный отчёт UFW. При большом числе правил раннее завершение проверки больше не искажает результат.",
+            "Установка через SSH и через Linux-агент использует общий сценарий. Для агента выберите пакет расширений 1.5.1."
+          ]
+        },
         {
           "version": "2.7.0",
           "date": "2026-12-22",
@@ -188,9 +196,9 @@
         }
       ],
       "runtime": {
-        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/8f2d56d77111bcb987848e5b08cc5ef7a610e7ae/plugins/amneziawg/server.mjs",
-        "server_sha256": "8a2630cd6a77193a6edb028268af6a991ccfcb2c2d8cf91b2cbbef9f8ceb9187",
-        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/8f2d56d77111bcb987848e5b08cc5ef7a610e7ae/plugins/amneziawg/client.mjs",
+        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/amneziawg/server.mjs",
+        "server_sha256": "73965a960d869cbf2a95f322544393546610f13ab67a756ac4a435f648ae556b",
+        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/amneziawg/client.mjs",
         "client_sha256": "56bdf1e4026728bcd7629203b2d7d264eed6557acf7e288bead9319b2ae54964"
       },
       "sdk_version": 5,
@@ -210,7 +218,7 @@
       "description": "Развёртывание контейнеров Xray (VLESS + Reality) по SSH: подбор сайтов маскировки SNI, генерация ключей и shortId, транспорт TCP и XHTTP, опциональный вход через Cloudflare CDN, выдача в общих подписках и клиентах.",
       "author": "Velafall Team",
       "category": "vpn",
-      "version": "2.6.0",
+      "version": "2.6.1",
       "kind": "runtime",
       "provides": [
         "vpn",
@@ -220,6 +228,14 @@
         "partners"
       ],
       "changelog": [
+        {
+          "version": "2.6.1",
+          "date": "2026-12-27",
+          "changes": [
+            "Установщик полностью читает длинный отчёт UFW. При большом числе правил раннее завершение проверки больше не искажает результат.",
+            "Установка через SSH и через Linux-агент использует общий сценарий. Для агента выберите пакет расширений 1.5.1."
+          ]
+        },
         {
           "version": "2.6.0",
           "date": "2026-12-22",
@@ -360,9 +376,9 @@
         }
       ],
       "runtime": {
-        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/8f2d56d77111bcb987848e5b08cc5ef7a610e7ae/plugins/vless-reality/server.mjs",
-        "server_sha256": "17b23c8d802bab038bacf7b27d3e7b8e832f327be47339d2f4a1320a9adb15c1",
-        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/8f2d56d77111bcb987848e5b08cc5ef7a610e7ae/plugins/vless-reality/client.mjs",
+        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/vless-reality/server.mjs",
+        "server_sha256": "e47f8e7394e6f2a722fb923881fc5137c4325240e5e6f643346dbebd4d832e44",
+        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/vless-reality/client.mjs",
         "client_sha256": "fe7a6a918ff053c4ff049185c38594a90d4d0fdcf1a433c16eda98690c95d59d"
       },
       "sdk_version": 5,
@@ -383,9 +399,17 @@
       "description": "Развёртывает официальный RustDesk Server (ID-сервер hbbs и Relay-сервер hbbr) на выбранной ноде по SSH с автозапуском, проверкой состояния и выдачей ID/Relay-адресов и публичного ключа. Приватный ключ остаётся только на ноде.",
       "author": "Velafall Team",
       "category": "service",
-      "version": "2.3.0",
+      "version": "2.3.1",
       "kind": "runtime",
       "changelog": [
+        {
+          "version": "2.3.1",
+          "date": "2026-12-27",
+          "changes": [
+            "Установщик полностью читает длинный отчёт UFW. При большом числе правил раннее завершение проверки больше не искажает результат.",
+            "Установка через SSH и через Linux-агент использует общий сценарий. Для агента выберите пакет расширений 1.5.1."
+          ]
+        },
         {
           "version": "2.3.0",
           "date": "2026-12-22",
@@ -493,9 +517,9 @@
         }
       ],
       "runtime": {
-        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/8f2d56d77111bcb987848e5b08cc5ef7a610e7ae/plugins/rustdesk/server.mjs",
-        "server_sha256": "ee1f76c900826d53cffc74e8e78472bc1750c1cb76069802f0ee02cf057fd2d1",
-        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/8f2d56d77111bcb987848e5b08cc5ef7a610e7ae/plugins/rustdesk/client.mjs",
+        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/rustdesk/server.mjs",
+        "server_sha256": "300784263c1f63a608ddb92e77f930aed59c56142234d6248d53aeae731f1f40",
+        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/rustdesk/client.mjs",
         "client_sha256": "36e76102b4951951867d202c4a97b5ad4001b1e3ddd46b9ad795055c13316745"
       },
       "sdk_version": 5,
@@ -513,9 +537,17 @@
       "description": "Развёртывает официальный AdGuard Home на выбранной ноде по SSH: автоматически освобождает порт 53 от DNSStubListener (systemd-resolved) с полным откатом при удалении, генерирует и шифрует пароль администратора без открытия незащищённого мастера настройки, настраивает фаервол, показывает живую статистику запросов/блокировок и позволяет включать или приостанавливать DNS-защиту прямо из панели.",
       "author": "Velafall Team",
       "category": "network",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "kind": "runtime",
       "changelog": [
+        {
+          "version": "1.4.1",
+          "date": "2026-12-27",
+          "changes": [
+            "Установщик полностью читает длинный отчёт UFW. При большом числе правил раннее завершение проверки больше не искажает результат.",
+            "Установка через SSH и через Linux-агент использует общий сценарий. Для агента выберите пакет расширений 1.5.1."
+          ]
+        },
         {
           "version": "1.4.0",
           "date": "2026-12-22",
@@ -625,9 +657,9 @@
         }
       ],
       "runtime": {
-        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/8f2d56d77111bcb987848e5b08cc5ef7a610e7ae/plugins/adguard-home/server.mjs",
-        "server_sha256": "3362523f1f26108236a76107def6e9c524385a2ede2ee0cc256c42efc068d7f2",
-        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/8f2d56d77111bcb987848e5b08cc5ef7a610e7ae/plugins/adguard-home/client.mjs",
+        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/adguard-home/server.mjs",
+        "server_sha256": "38ad15b18df2e08c02e8a5a31e67067e2756a1e2598bdc786520ca2255614236",
+        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/adguard-home/client.mjs",
         "client_sha256": "6f1cc549e70ff9ee33e64a5c389a54f95c6852fe9b11f7f4eb6e9641bfcfc6e5"
       },
       "sdk_version": 5,
@@ -649,9 +681,17 @@
       "description": "Развёртывает официальный Stalwart Mail Server на выбранной ноде по SSH (порты 25, 143, 465, 587, 993, 4190 и веб-админка) с опциональной лёгкой веб-почтой SnappyMail.\n\nПоддерживает автоматическое zstd-сжатие и дедупликацию писем/вложений, подключение внешнего S3-хранилища (Cloudflare R2, Backblaze B2, MinIO, Yandex S3), генерацию и проверку DNS-записей (A/MX/SPF/DMARC/PTR), проверку исходящего порта 25 у хостера и безопасное хранение начального пароля администратора в зашифрованном виде.",
       "author": "Velafall Team",
       "category": "service",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "kind": "runtime",
       "changelog": [
+        {
+          "version": "1.7.1",
+          "date": "2026-12-27",
+          "changes": [
+            "Установщик полностью читает длинный отчёт UFW. При большом числе правил раннее завершение проверки больше не искажает результат.",
+            "Установка через SSH и через Linux-агент использует общий сценарий. Для агента выберите пакет расширений 1.5.1."
+          ]
+        },
         {
           "version": "1.7.0",
           "date": "2026-12-22",
@@ -808,9 +848,9 @@
         }
       ],
       "runtime": {
-        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/8f2d56d77111bcb987848e5b08cc5ef7a610e7ae/plugins/stalwart-mail/server.mjs",
-        "server_sha256": "4b3517e569e7e4a2866aee7449a43ff7ae95c849efaea615a6626cfd0e4d3921",
-        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/8f2d56d77111bcb987848e5b08cc5ef7a610e7ae/plugins/stalwart-mail/client.mjs",
+        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/stalwart-mail/server.mjs",
+        "server_sha256": "da5e68f780f4317e54533bcb43121a3678727c401fbb855d2603f81f046f1089",
+        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/stalwart-mail/client.mjs",
         "client_sha256": "66fa2cfcf5f8c4b53398848559dbe2fb120165f8a147a1088bb48d28709b2159"
       },
       "sdk_version": 5,
@@ -1017,9 +1057,17 @@
       "description": "Midnight Protocol 2.0 — набор инструментов анализа угроз в изолированном read-only контейнере (вся обработка в оперативной памяти, ничего не пишется на диск).\n\nИнструменты:\n• IoC / Артефакты — проверка логов и архивов (sysdiagnose, bugreport, дампы) по базам Pegasus, Predator, TriangleDB, Candiru, Graphite, QuaDream с защитой от zip-бомб;\n• EML / MSG Analyzer — разбор писем: конверт, SPF/DKIM/DMARC, цепочка доставки, вложения с определением подмены типа по magic bytes, детекция QR-кодов (quishing), оценка фишинга 0–100 с объяснениями;\n• Email Security — аудит домена: SPF с подсчётом DNS lookups (лимит RFC 7208), DKIM с битностью ключей, DMARC, MTA-STS, TLS-RPT, BIMI, оценка A+..F;\n• Security Headers — сканер заголовков безопасности сайта (CSP, HSTS, cookies, TLS, утечки версий) с готовыми строками исправлений;\n• OSINT Hub — проверка IP/доменов/URL/хэшей: DNS, RDAP/WHOIS, TLS, редиректы, pivot-ссылки (SSRF-защита блокирует приватные адреса);\n• Port Lookup — справочник 6119 портов (cyberhunter.fr, CC BY 4.0) с рисками и рекомендациями по харденингу, экспорт CSV/JSON;\n• DataForge — локальный конструктор преобразований данных (аналог CyberChef): Base64/32/58/Hex, MD5/SHA-1/SHA-256/HMAC на чистом JS (работает даже по http://), XOR/RC4/ROT13, JWT, извлечение IoC, gzip — всё только в браузере;\n• LOLBAS Checker — мгновенная локальная проверка Windows-команд на LOLBins по базе LOLBAS Project;\n• Reverse Shell — генератор шаблонов для авторизованного тестирования с пресетами листенеров.\n\nИнтерфейс открывается на порту 8091/tcp по токену; поддерживаются command palette (Ctrl+K) с автоопределением индикаторов и переходы между инструментами (pivoting).",
       "author": "Velafall Team (форк Zero-Breach-Toolkit)",
       "category": "service",
-      "version": "2.6.1",
+      "version": "2.6.2",
       "kind": "runtime",
       "changelog": [
+        {
+          "version": "2.6.2",
+          "date": "2026-12-27",
+          "changes": [
+            "Установщик полностью читает длинный отчёт UFW. При большом числе правил раннее завершение проверки больше не искажает результат.",
+            "Установка через SSH и через Linux-агент использует общий сценарий. Для агента выберите пакет расширений 1.5.1."
+          ]
+        },
         {
           "version": "2.6.1",
           "date": "2026-12-24",
@@ -1235,9 +1283,9 @@
         }
       ],
       "runtime": {
-        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/0c41011dd2c9c583756322160c20992d77924315/plugins/midnight-protocol/server.mjs",
-        "server_sha256": "e161ce89ea603f0e5873a5b8d240b4080b1d21aaf2b6deda5422d050d144e0cf",
-        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/0c41011dd2c9c583756322160c20992d77924315/plugins/midnight-protocol/client.mjs",
+        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/midnight-protocol/server.mjs",
+        "server_sha256": "cde787484d7d84bd147a338cd6efcd2a3f30d7aba32dc20604d1d6c411c52984",
+        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/midnight-protocol/client.mjs",
         "client_sha256": "4127a0f1569eddd3c9e9b1f457f3fc70c0eb4f1addb0e4c104077b35b7fd0589"
       },
       "sdk_version": 5,
@@ -1258,9 +1306,17 @@
       "description": "Развёртывает официальный Caddy (caddy:2.9.1-alpine) на выбранной ноде по SSH и управляет доменами и маршрутами обратного прокси прямо из панели.\n\nАвтоматически обнаруживает установленные на ноде веб-сервисы (PrivateBin, LibreSpeed, AdGuard Home, Midnight Protocol и др.) для подключения в 1 клик, поддерживает TLS-ALPN-01 и Cloudflare DNS-01 (через общий SDK панели), опциональную Basic Auth, IP allowlist, проверку DNS, zero-downtime caddy reload и просмотр логов.",
       "author": "Velafall Team",
       "category": "network",
-      "version": "1.4.0",
+      "version": "1.4.1",
       "kind": "runtime",
       "changelog": [
+        {
+          "version": "1.4.1",
+          "date": "2026-12-27",
+          "changes": [
+            "Установщик полностью читает длинный отчёт UFW. При большом числе правил раннее завершение проверки больше не искажает результат.",
+            "Установка через SSH и через Linux-агент использует общий сценарий. Для агента выберите пакет расширений 1.5.1."
+          ]
+        },
         {
           "version": "1.4.0",
           "date": "2026-12-22",
@@ -1384,9 +1440,9 @@
         }
       ],
       "runtime": {
-        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/8f2d56d77111bcb987848e5b08cc5ef7a610e7ae/plugins/caddy-manager/server.mjs",
-        "server_sha256": "bbd2873c694be46d51202f7905fc1d2ad742514ab5f72309dc622fe231298720",
-        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/8f2d56d77111bcb987848e5b08cc5ef7a610e7ae/plugins/caddy-manager/client.mjs",
+        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/caddy-manager/server.mjs",
+        "server_sha256": "223d370622ecbf090f970b0c7bf8082bceee49021369bdc17e56d12abae37ac3",
+        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/caddy-manager/client.mjs",
         "client_sha256": "ea21c79c02e2a54518387def79a5c68576656cd703579937e22584b1971a628f"
       },
       "sdk_version": 5,
@@ -1408,7 +1464,7 @@
       "description": "Сирена связывает события серверов и действия администраторов в одной хронологии. Ищите по IP, пользователям, процессам и файлам, проверяйте правила на истории и сопоставляйте активность между серверами. В каждом деле доступны основания срабатывания, заметки и история действий.\n\nНа Linux можно выбрать модули SSH, контроля файлов, systemd, auditd, сети, VPN, Docker, веб-сервисов и приложений. Базовая установка включает SSH, контроль файлов и systemd. Служба имеет ограничения CPU и памяти. Ранее выбранные модули сохраняются. На Windows используются агрегированные показатели агента Velafall.\n\nСобытия хранятся в отдельной базе панели. В Velafall от 0.3.63 проверьте сбор, пропуски событий, архивы и доставку уведомлений в разделе «Управление → Источники и хранение». В более ранних версиях откройте «Инфраструктура и источники». Импорт файлов поддерживает Syslog, веб-журналы, VPN и JSONL со своей схемой.\n\nВыгрузите дело в .sirena и продолжите разбор без доступа к панели с помощью standalone.mjs и Node.js 22.13+. Для обновления сначала установите Velafall 0.3.61 или новее и проверьте резервную копию.",
       "author": "Velafall Team",
       "category": "utility",
-      "version": "2.2.0",
+      "version": "2.2.1",
       "kind": "runtime",
       "provides": [
         "siem",
@@ -1416,6 +1472,15 @@
         "monitoring"
       ],
       "changelog": [
+        {
+          "version": "2.2.1",
+          "date": "2026-12-27",
+          "changes": [
+            "Сокращено число обращений к базе при обработке инцидентов, проверке адресов и пересчёте состояния нод.",
+            "Если до фоновой проверки событие попало в архив, в диагностике сохраняется отметка о неполной проверке.",
+            "Разделены обработчики API, интерфейса и сборщика событий. Сохранена совместимость с прежними базами, агентами и настройками."
+          ]
+        },
         {
           "version": "2.2.0",
           "date": "2026-12-27",
@@ -1751,10 +1816,10 @@
         }
       ],
       "runtime": {
-        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/451c6de26df754e397c96c9c48331563ce1e331a/plugins/sirena/server.mjs",
-        "server_sha256": "30a1cd2a5321539b30c73df265487c8bae5a9f732f63a4a85515e6f57581c3ef",
-        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/451c6de26df754e397c96c9c48331563ce1e331a/plugins/sirena/client.mjs",
-        "client_sha256": "b18e9edf3ce1a3fef792994f838abe3123d5a82df38378297d13e5b48afaa7a8"
+        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/sirena/server.mjs",
+        "server_sha256": "d9cd41e09a5d2169f575130c57bf68b383c0c94d477075ea4ea88ace02b5d609",
+        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/sirena/client.mjs",
+        "client_sha256": "4254568869980a69d2d12a8cd59c814eec30785249544b0013ff541cd5907a31"
       },
       "sdk_version": 5,
       "min_panel_version": "0.3.61",
