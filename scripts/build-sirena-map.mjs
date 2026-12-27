@@ -1,10 +1,13 @@
 // Run from the plugin repo with the panel client's dependencies installed.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { emit } from './lib/artifacts.mjs';
+import { buildSirenaClient } from './lib/sirena-client.mjs';
 
-const client = resolve(process.argv[2] || '../dementia-panel', 'client');
+const panel = process.argv.slice(2).find(arg => arg !== '--check');
+const client = resolve(panel || '../dementia-panel', 'client');
 const require = createRequire(resolve(client, 'package.json'));
 const { geoNaturalEarth1, geoPath } = await import(pathToFileURL(require.resolve('d3-geo')));
 const { feature } = require('topojson-client');
@@ -21,13 +24,11 @@ const projection = geoNaturalEarth1().fitExtent([[10, 10], [790, 390]], { type: 
 const land = geoPath(projection).digits(1)(feature(atlas, atlas.objects.land));
 const points = Object.fromEntries(Object.entries(anchors).map(([code, coords]) =>
   [code, projection(coords).map(value => +value.toFixed(1))]));
-const file = 'plugins/sirena/client.mjs';
-const source = readFileSync(file, 'utf8');
-const marker = /\/\/ BEGIN GENERATED MAP[\s\S]*?\/\/ END GENERATED MAP/;
-if (!marker.test(source)) throw new Error('Map section missing');
-writeFileSync(file, source.replace(marker, () => `// BEGIN GENERATED MAP
+emit('plugins/sirena/ui/geography.mjs', `// BEGIN GENERATED MAP
 /* Natural Earth via world-atlas, generated with scripts/build-sirena-map.mjs
 ${license}*/
-const WORLD_LAND = '${land}';
-const COUNTRY_POINTS = ${JSON.stringify(points)};
-// END GENERATED MAP`));
+export const WORLD_LAND = '${land}';
+export const COUNTRY_POINTS = ${JSON.stringify(points)};
+// END GENERATED MAP
+`);
+await buildSirenaClient();

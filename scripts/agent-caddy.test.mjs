@@ -46,7 +46,8 @@ case "$*" in
 esac`);
   function run(op, payload) {
     const result = spawnSync('/bin/bash', [join(dir, 'worker.sh'), op], {
-      input: JSON.stringify(payload), encoding: 'utf8', timeout: 5000,
+      // This guard covers the whole local Bash/Python fixture, including the mock processes on a busy CI runner.
+      input: JSON.stringify(payload), encoding: 'utf8', timeout: 30_000,
     });
     if (result.error) throw result.error;
     return { code: result.status, stdout: result.stdout, stderr: result.stderr };

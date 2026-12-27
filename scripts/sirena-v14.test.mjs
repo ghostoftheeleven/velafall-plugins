@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { register } from '../plugins/sirena/server.mjs';
+import { DEPLOY_SCRIPT, register } from '../plugins/sirena/server.mjs';
 import { mount } from '../plugins/sirena/client.mjs';
 
 const noop = () => {};
@@ -540,8 +540,7 @@ test('Аудит: маркеры DEPLOY_SCRIPT, поиск по MITRE, защи�
   assert.equal(byMitre.data.events[0].mitre_technique, 'T1110');
 
   // 3. Проверка маркеров DEPLOY_SCRIPT: HYGIENE_END совпадает с серверной константой
-  const serverSrc = (await import('node:fs')).readFileSync(new URL('../plugins/sirena/server.mjs', import.meta.url), 'utf8');
-  assert.ok(serverSrc.includes("'HYGIENE_END=---END_DEMENTIA_SIRENA_HYGIENE---'"), 'HYGIENE_END in DEPLOY_SCRIPT matches HYGIENE_END constant');
+  assert.ok(DEPLOY_SCRIPT.split('\n').includes('HYGIENE_END=---END_DEMENTIA_SIRENA_HYGIENE---'), 'HYGIENE_END in DEPLOY_SCRIPT matches HYGIENE_END constant');
 });
 
 test('Аудит UI: вкладка Аналитика с матрицей MITRE ATT&CK рендерится без ReferenceError', async () => {

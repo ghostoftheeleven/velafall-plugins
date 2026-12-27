@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { checkCatalog } from './lib/catalog.mjs';
+import { sha256 } from './lib/artifacts.mjs';
 import { applyPublish } from './publish-plugin.mjs';
 import { checkUpgrade, compareVersions } from './plugin-version.mjs';
 
@@ -14,18 +16,13 @@ const fixtureRoot = fileURLToPath(new URL('./fixtures/check-catalog/', import.me
 function runValidator(fixture) {
   return spawnSync(process.execPath, [scriptPath], {
     cwd: path.join(fixtureRoot, fixture),
+    env: { ...process.env, CATALOG_BASE_SHA: '' },
     encoding: 'utf8',
   });
 }
 
-function runValidatorOnData(data) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-check-'));
-  fs.writeFileSync(path.join(dir, 'catalog.json'), JSON.stringify(data));
-  try {
-    return spawnSync(process.execPath, [scriptPath], { cwd: dir, encoding: 'utf8' });
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+function errorsFor(catalog) {
+  return checkCatalog(catalog).errors.join('\n');
 }
 
 function validCatalog() {
@@ -73,43 +70,26 @@ test('publication rejects repeats and downgrades without mutating the catalog', 
 test('catalog rejects repeated releases in history', () => {
   const catalog = validCatalog();
   catalog.plugins[0].changelog.push({ version: '1.0.0', changes: ['duplicate'] });
-  assert.match(runValidatorOnData(catalog).stderr, /strictly descending/);
+  assert.match(errorsFor(catalog), /strictly descending/);
 });
 
-function runRuntimeValidator({ owner = 'ghostoftheeleven', repo = 'velafall-plugins', mutate } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-runtime-url-'));
-  try {
-    const id = 'test-runtime';
-    const commit = 'a'.repeat(40);
-    const hash = 'b'.repeat(64);
-    const runtimeUrl = (kind) => `https://raw.githubusercontent.com/${owner}/${repo}/${commit}/plugins/${id}/${kind}.mjs`;
-    const plugin = {
-      id,
-      name: 'Test Runtime',
-      short_description: 'Тестовый runtime-плагин',
-      description: 'Полное описание тестового runtime-плагина',
-      category: 'service',
-      version: '1.0.0',
-      kind: 'runtime',
-      changelog: [{ version: '1.0.0', changes: ['initial'] }],
-      runtime: {
-        server_url: runtimeUrl('server'),
-        server_sha256: hash,
-        client_url: runtimeUrl('client'),
-        client_sha256: hash,
-      },
-    };
-    const catalog = {
-      schema_version: 1,
-      name: 'Test catalog',
-      plugins: [plugin],
-    };
-    mutate?.(plugin, catalog);
-    fs.writeFileSync(path.join(dir, 'catalog.json'), JSON.stringify(catalog));
-    return spawnSync(process.execPath, [scriptPath], { cwd: dir, encoding: 'utf8' });
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+function runtimeCatalog({ owner = 'ghostoftheeleven', repo = 'velafall-plugins', mutate } = {}) {
+  const catalog = validCatalog();
+  const plugin = catalog.plugins[0];
+  const url = kind => `https://raw.githubusercontent.com/${owner}/${repo}/${'a'.repeat(40)}/plugins/test-runtime/${kind}.mjs`;
+  delete plugin.docker;
+  Object.assign(plugin, {
+    id: 'test-runtime',
+    kind: 'runtime',
+    runtime: {
+      server_url: url('server'),
+      server_sha256: 'b'.repeat(64),
+      client_url: url('client'),
+      client_sha256: 'c'.repeat(64),
+    },
+  });
+  mutate?.(plugin, catalog);
+  return catalog;
 }
 
 test('accepts numeric schema_version 1', () => {
@@ -132,11 +112,88 @@ for (const [fixture, expectedError] of invalidFixtures) {
   });
 }
 
-test('does not reject the canonical runtime owner and repo', () => {
-  const result = runRuntimeValidator();
+test('the CLI rejects a canonical runtime URL that does not resolve in Git', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-runtime-url-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'catalog.json'), JSON.stringify(runtimeCatalog()));
+  const result = spawnSync(process.execPath, [scriptPath], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, CATALOG_BASE_SHA: '' },
+  });
   assert.equal(result.status, 1, result.stdout);
   assert.doesNotMatch(result.stderr, /URL owner\/repo must be/);
-  assert.match(result.stderr, /does not resolve to a commit/);
+  assert.match(result.stderr, /test-runtime.server: ref .* does not resolve to a commit/);
+  assert.match(result.stderr, /test-runtime.client: ref .* does not resolve to a commit/);
+});
+
+test('the CLI checks the pinned bytes once per bundle even with a newer worktree', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-pinned-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const ref = 'a'.repeat(40);
+  const catalog = runtimeCatalog();
+  const runtime = catalog.plugins[0].runtime;
+  const worktree = path.join(dir, 'plugins', 'test-runtime');
+  fs.mkdirSync(worktree, { recursive:true });
+  for (const kind of ['server', 'client']) {
+    const pinned = kind + '\r\n' + 'x'.repeat(1024 * 1024);
+    fs.writeFileSync(path.join(dir, kind), pinned);
+    fs.writeFileSync(path.join(worktree, kind + '.mjs'), 'local');
+    runtime[kind + '_sha256'] = sha256(pinned);
+  }
+  fs.writeFileSync(path.join(dir, 'git'), `#!/bin/sh
+echo "$1" >> calls
+case "$1 $2" in
+  "rev-parse --verify") test "$4" = "${ref}^{commit}" ;;
+  "show ${ref}:plugins/test-runtime/server.mjs") cat server ;;
+  "show ${ref}:plugins/test-runtime/client.mjs") cat client ;;
+  *) exit 1 ;;
+esac
+`, {mode:0o755});
+  const check = () => {
+    fs.writeFileSync(path.join(dir, 'catalog.json'), JSON.stringify(catalog));
+    return spawnSync(process.execPath, [scriptPath], {
+      cwd:dir, encoding:'utf8',
+      env:{ ...process.env, CATALOG_BASE_SHA:'', PATH:dir + path.delimiter + process.env.PATH },
+    });
+  };
+  const result = check();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(path.join(dir, 'calls'), 'utf8'), 'rev-parse\nshow\nshow\n');
+  runtime.server_sha256 = sha256('local');
+  const mismatch = check();
+  assert.equal(mismatch.status, 1);
+  assert.match(mismatch.stderr, /test-runtime\.server: SHA-256 mismatch/);
+});
+
+test('manifest validation is isolated, reports artifacts and leaves both inputs untouched', () => {
+  const catalog = runtimeCatalog();
+  const snapshot = structuredClone(catalog);
+  const old = structuredClone(catalog.plugins);
+  old[0].name = 'Older name, unchanged version';
+  assert.match(checkCatalog(catalog, old).errors.join('\n'), /должна быть выше/);
+  assert.deepEqual(checkCatalog(catalog, snapshot.plugins), {
+    errors: [],
+    artifacts: ['server', 'client'].map(kind => ({
+      ref: 'a'.repeat(40), label: 'test-runtime.' + kind, path: `plugins/test-runtime/${kind}.mjs`,
+      expectedHash: (kind === 'server' ? 'b' : 'c').repeat(64),
+    })),
+  });
+  assert.deepEqual(catalog, snapshot);
+  assert.equal(old[0].name, 'Older name, unchanged version');
+});
+
+test('server and client are pinned to the same commit', () => {
+  const catalog = runtimeCatalog();
+  const { runtime } = catalog.plugins[0];
+  runtime.client_url = runtime.client_url.replace('a'.repeat(40), 'd'.repeat(40));
+  assert.match(errorsFor(catalog), /must point to the same commit/);
+});
+
+test('invalid inputs do not reach the Git adapter', () => {
+  for (const catalog of [null, 1, { plugins: {} }, runtimeCatalog({ owner: 'other' })]) {
+    const { errors, artifacts } = checkCatalog(catalog);
+    assert.ok(errors.length > 0);
+    assert.deepEqual(artifacts, []);
+  }
 });
 
 for (const [name, override] of [
@@ -144,74 +201,54 @@ for (const [name, override] of [
   ['wrong repo', { repo: 'other-plugins' }],
 ]) {
   test(`rejects runtime URLs with ${name}`, () => {
-    const result = runRuntimeValidator(override);
-    assert.equal(result.status, 1, result.stdout);
-    assert.match(result.stderr, /URL owner\/repo must be ghostoftheeleven\/velafall-plugins/);
+    assert.match(errorsFor(runtimeCatalog(override)), /URL owner\/repo must be ghostoftheeleven\/velafall-plugins/);
   });
 }
 
-function runSdk5RuntimeValidator(mutate) {
-  return runRuntimeValidator({
-    mutate(plugin) {
-      plugin.sdk_version = 5;
-      mutate?.(plugin);
-    },
-  });
+function sdkCatalog(version, permissions) {
+  return runtimeCatalog({ mutate(plugin) {
+    plugin.sdk_version = version;
+    if (permissions !== undefined) plugin.permissions = permissions;
+  } });
 }
 
-test('accepts empty permissions for SDK5 runtime plugins', () => {
-  const result = runSdk5RuntimeValidator((plugin) => { plugin.permissions = []; });
-  assert.equal(result.status, 1, result.stdout);
-  assert.match(result.stderr, /does not resolve to a commit/);
-  assert.doesNotMatch(result.stderr, /permission/i);
-});
-
-test('accepts every allowed permission for SDK5 runtime plugins', () => {
-  const result = runSdk5RuntimeValidator((plugin) => {
-    plugin.permissions = [
-      'db',
-      'ssh',
-      'telegram',
-      'settings',
-      'scheduler',
-      'lifecycle',
-      'tls',
-      'secrets',
-      'protocols',
-      'backups',
-      'subscriptions',
-    ];
-  });
-  assert.equal(result.status, 1, result.stdout);
-  assert.match(result.stderr, /does not resolve to a commit/);
-  assert.doesNotMatch(result.stderr, /permission/i);
-});
-
-const invalidSdk5PermissionCases = [
-  ['missing permissions', () => {}, /require a permissions array/],
-  ['non-array permissions', (plugin) => { plugin.permissions = 'db'; }, /permissions must be an array of strings/],
-  ['non-string permission', (plugin) => { plugin.permissions = ['db', 42]; }, /permissions entries must be non-empty strings/],
-  ['unknown permission', (plugin) => { plugin.permissions = ['db', 'database']; }, /unknown permission "database"/],
-  ['duplicate permission', (plugin) => { plugin.permissions = ['db', 'ssh', 'db']; }, /duplicate permission "db"/],
+const basePermissions = [
+  'db', 'ssh', 'telegram', 'settings', 'scheduler', 'lifecycle',
+  'tls', 'secrets', 'protocols', 'backups', 'subscriptions',
 ];
+const sdk6Permissions = ['storage:read', 'storage:write', 'tasks:register', 'health:register', 'services:register'];
 
-for (const [name, mutate, expectedError] of invalidSdk5PermissionCases) {
-  test(`rejects SDK5 runtime manifest with ${name}`, () => {
-    const result = runSdk5RuntimeValidator(mutate);
-    assert.equal(result.status, 1, result.stdout);
-    assert.match(result.stderr, expectedError);
+for (const version of [5, 6, 7]) {
+  const valid = version === 5 ? basePermissions : [...basePermissions, ...sdk6Permissions];
+  for (const [label, permissions] of [['no', []], ['all declared', valid]]) {
+    test(`accepts ${label} permissions for SDK${version} runtime plugins`, () => {
+      assert.deepEqual(checkCatalog(sdkCatalog(version, permissions)).errors, []);
+    });
+  }
+  for (const [name, permissions, expectedError] of [
+    ['missing permissions', undefined, /require a permissions array/],
+    ['non-array permissions', 'db', /permissions must be an array of strings/],
+    ['non-string permission', ['db', 42], /permissions entries must be non-empty strings/],
+    ['unknown permission', ['db', 'database'], /unknown permission "database"/],
+    ['duplicate permission', ['db', 'ssh', 'db'], /duplicate permission "db"/],
+  ]) {
+    test(`rejects SDK${version} runtime manifest with ${name}`, () => {
+      assert.match(errorsFor(sdkCatalog(version, permissions)), expectedError);
+    });
+  }
+}
+
+for (const key of sdk6Permissions) {
+  test(`${key} requires SDK6 or later and may appear only once`, () => {
+    assert.match(errorsFor(sdkCatalog(5, [key])), /requires SDK 6 or later/);
+    assert.deepEqual(checkCatalog(sdkCatalog(6, [key])).errors, []);
+    assert.match(errorsFor(sdkCatalog(6, [key, key])), /duplicate permission/);
   });
 }
 
-for (const sdkVersion of [1, 4]) {
-  test(`does not require permissions for legacy SDK${sdkVersion} runtime plugins`, () => {
-    const result = runRuntimeValidator({
-      mutate(plugin) {
-        plugin.sdk_version = sdkVersion;
-      },
-    });
-    assert.equal(result.status, 1, result.stdout);
-    assert.doesNotMatch(result.stderr, /permission/i);
+for (const version of [1, 4]) {
+  test(`does not require permissions for legacy SDK${version} runtime plugins`, () => {
+    assert.deepEqual(checkCatalog(sdkCatalog(version)).errors, []);
   });
 }
 
@@ -219,8 +256,7 @@ test('does not require permissions for SDK5 docker-service plugins', () => {
   const catalog = mutateCatalog((_, plugin) => {
     plugin.sdk_version = 5;
   });
-  const result = runValidatorOnData(catalog);
-  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(checkCatalog(catalog).errors, []);
 });
 
 test('accepts a full docker-service spec with inputs, limits and output', () => {
@@ -244,8 +280,7 @@ test('accepts a full docker-service spec with inputs, limits and output', () => 
     plugin.sdk_version = 1;
     plugin.min_panel_version = '0.2.0';
   });
-  const result = runValidatorOnData(catalog);
-  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(checkCatalog(catalog).errors, []);
 });
 
 test('accepts host network mode for official plugins', () => {
@@ -253,11 +288,12 @@ test('accepts host network mode for official plugins', () => {
     docker.network_mode = 'host';
     delete docker.ports;
   });
-  const result = runValidatorOnData(catalog);
-  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(checkCatalog(catalog).errors, []);
 });
 
 const invalidCases = [
+  ...['ports', 'volumes', 'command', 'output'].map(key =>
+    [`non-array docker.${key}`, (_, __, docker) => { docker[key] = {}; }, new RegExp(`docker[.]${key} must be an array`)]),
   ['missing catalog name', (catalog) => { delete catalog.name; }, /missing non-empty string name/],
   ['invalid plugin id', (_, plugin) => { plugin.id = 'Test.Service'; }, /id must match/],
   ['missing short_description', (_, plugin) => { delete plugin.short_description; }, /short_description/],
@@ -306,9 +342,7 @@ const invalidCases = [
 
 for (const [name, mutate, expectedError] of invalidCases) {
   test(`rejects ${name}`, () => {
-    const result = runValidatorOnData(mutateCatalog(mutate));
-    assert.equal(result.status, 1, result.stdout);
-    assert.match(result.stderr, expectedError);
+    assert.match(errorsFor(mutateCatalog(mutate)), expectedError);
   });
 }
 
@@ -320,8 +354,11 @@ test('Docker-сервис публикует отдельный проверяе
   assert.equal(plugin.runtime.server_url,undefined);
   assert.match(plugin.runtime.client_url,/\/a{40}\/plugins\/test\.service\/client\.mjs$/);
   assert.equal(plugin.runtime.client_sha256,'b'.repeat(64));
+  assert.deepEqual(checkCatalog(catalog), { errors: [], artifacts: [{
+    label: 'test.service.client', ref: 'a'.repeat(40), path: 'plugins/test.service/client.mjs', expectedHash: 'b'.repeat(64),
+  }] });
   plugin.runtime.client_url = plugin.runtime.client_url.replace('a'.repeat(40),'main');
-  assert.match(runValidatorOnData(catalog).stderr,/moving branch/);
+  assert.match(errorsFor(catalog),/moving branch/);
   plugin.runtime.server_url = plugin.runtime.client_url;
-  assert.match(runValidatorOnData(catalog).stderr,/cannot ship server/);
+  assert.match(errorsFor(catalog),/cannot ship server/);
 });

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as flush } from 'node:timers/promises';
 import { mount } from '../plugins/sirena/client.mjs';
+import { mountSirena } from '../plugins/sirena/ui/entry.mjs';
+import { readText, sha256 } from './lib/artifacts.mjs';
 import { fixture as runtime } from './sirena-studio-fixture.mjs';
 
 function fixture() {
@@ -83,7 +85,9 @@ class Element {
   removeEventListener(name,fn) { this.events[name] = this.events[name].filter(item=>item!==fn); }
   contains() { return true; }
   querySelector() { return null; }
-  closest() { return this; }
+  closest(selector) {
+    return selector.split(',').some(attr => this.hasAttribute(attr.slice(1,-1))) ? this : null;
+  }
   hasAttribute(name) {
     const key = name.slice(5).replace(/-(\w)/g,(_,letter)=>letter.toUpperCase());
     return name.startsWith('data-') && Object.hasOwn(this.dataset,key);
@@ -119,7 +123,8 @@ async function setup(t,section,role='admin',options={}) {
   const controls = new Map([['[data-query-hints]',hints]]);
   root.querySelector = selector => controls.get(selector) || null;
   options.prepare?.(mock);
-  destroy = mount(root,{pluginId:'sirena',version:'2.2.0',section,role,apiFetch:mock.apiFetch,
+  const mountClient = options.mountClient || mount;
+  destroy = mountClient(root,{pluginId:'sirena',version:'2.2.0',section,role,apiFetch:mock.apiFetch,
     toast:(message,type)=>notices.push({message,type}),confirm:async()=>true,...options.ctx});
   async function send(name,dataset,props={},event={}) {
     const target = Object.assign(new Element(),{dataset},props);
@@ -139,6 +144,28 @@ async function setup(t,section,role='admin',options={}) {
     last:path=>callsTo(path).at(-1),html:()=>root.innerHTML,
     poll:async()=>{tick();await flush()},destroy};
 }
+
+test('Бандл и исходные модули дают одинаковую разметку и запросы во всех разделах', async t => {
+  const css = '\n' + readText('plugins/sirena/ui/studio.css');
+  const native = (root,ctx) => mountSirena(root,ctx,css);
+  const sections = ['alerts','events','entities','rules','analytics','security','sources','nodes','ports','fail2ban','response','manage'];
+  async function snapshot(t, mountClient) {
+    t.mock.timers.enable({ apis:['Date'], now:Date.parse('2026-12-19T10:00:00Z') });
+    const ui = await setup(t, 'overview', 'admin', { mountClient, prepare({routes}) {
+      routes['/blocks/page'] = { blocks:[], countries:[], active:0, page:0, total:0 };
+    } });
+    const views = { overview:sha256(ui.html()) };
+    for (const nav of sections) {
+      await ui.click({nav});
+      assert.ok(ui.html().includes('data-sv-section="' + nav + '"'), nav);
+      views[nav] = sha256(ui.html());
+    }
+    return {views, calls:ui.calls, notices:ui.notices};
+  }
+  let expected;
+  await t.test('исходные модули', async t => { expected = await snapshot(t,native); });
+  await t.test('модуль для панели', async t => assert.deepEqual(await snapshot(t,mount),expected));
+});
 
 test('Обзор загружает только сводку и открывает дело с основаниями, контекстом и двумя шкалами времени',async t=>{
   const ui=await setup(t,'overview');
@@ -565,6 +592,37 @@ test('Для дела с ручными привязками основания 
   assert.ok(ui.html().includes('Добавлено вручную'));
   assert.ok(ui.html().includes('#7, #8'));
   assert.ok(!ui.html().includes('#7, #8, #10'));
+});
+
+test('Кнопки инцидента передают его ID и статус, пустой ID и служебные поля игнорируются', async t => {
+  const ui = await setup(t, 'alerts');
+  await ui.click({alertAck:''});
+  await ui.click({hostId:'7'});
+  assert.equal(ui.calls.filter(call => call.method === 'PATCH').length, 0);
+  for (const [action, status] of [['alertAck','ack'], ['alertResolve','resolved'], ['alertReopen','open']]) {
+    await ui.click({hostId:'7', [action]:'24'});
+    const request = ui.last('/alerts/24');
+    assert.equal(request.method, 'PATCH');
+    assert.deepEqual(request.payload, {status});
+  }
+  assert.equal(ui.calls.filter(call => call.method === 'PATCH').length, 3);
+});
+
+test('Предпросмотр и создание исключения используют одинаковые условия отбора', async t => {
+  const ui = await setup(t, 'alerts');
+  await ui.click({alertExclude:'24'});
+  for (const [key, value] of Object.entries({
+    name:'Тест', server_id:'7', src_ip:' 192.0.2.11 ', title_contains:' SSH ', expires_days:'7',
+  })) ui.controls.set(`[data-exm="${key}"]`, {value});
+  await ui.click({exmPreview:''});
+  const criteria = ui.last('/exclusions/preview').payload;
+  assert.deepEqual(criteria, {
+    action:'suppress_alerts', server_id:7, rule_id:null, category:null, event_type:null, src_ip:'192.0.2.11',
+    username:null, process_name:null, cmdline_contains:null, file_path_contains:null, title_contains:'SSH',
+  });
+  await ui.click({exmSubmit:''});
+  const request = ui.callsTo('/exclusions').find(item => item.method === 'POST');
+  assert.deepEqual(request.payload, {...criteria, name:'Тест', expires_days:7, resolve_matching:false});
 });
 
 test('Начальный профиль можно расширить перед установкой без обращения к ноде',async t=>{

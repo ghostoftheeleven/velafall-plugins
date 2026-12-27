@@ -1,5 +1,8 @@
 // Read-only queries shared by production workers and in-memory SDK tests.
 export function createSirenaQueries({db,codec,hunt,packages,DatabaseSync,gunzipSync,createDetection}) {
+  // The reader owns this SQLite function. Register once per connection.
+  db.function('plg_sirena_contains', { deterministic: true },
+    (text, needle) => Number(String(text ?? '').toLowerCase().includes(needle)));
   const valid=(n,min,max,fallback)=>Number.isInteger(Number(n))?Math.min(max,Math.max(min,Number(n))):fallback;
   const fail=msg=>{throw new Error(msg);};
   function archived(from,to) {
@@ -58,7 +61,6 @@ export function createSirenaQueries({db,codec,hunt,packages,DatabaseSync,gunzipS
   // SQL and parameters for this call are compiled by buildEventFilters in the
   // trusted runtime, never taken from the body of a request.
   function legacy({sql,params,limit,offset,onlyRows=false}) {
-    db.function('plg_sirena_contains',{deterministic:true},(s,v)=>Number(String(s??'').toLowerCase().includes(v)));
     const from=' FROM plg_sirena_events e '+sql;
     const total=onlyRows?null:db.prepare('SELECT count(*) n'+from).get(...params).n;
     const events=[];

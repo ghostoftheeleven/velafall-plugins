@@ -14,7 +14,8 @@ import { decryptSecret, encryptSecret } from '../../../services/secrets.service.
 import { OperationResult, ProvisionService, runExclusive } from '../../../services/provision.service.js';
 import { ProbeService, ProbeResult } from '../../../services/probe.service.js';
 import { parseExtraPorts } from '../../../services/extra-ports.service.js';
-import { stubPortCandidates } from '../../../services/stub.service.js';
+import { replaceBridgeLinks, restoreBridgeLinks } from './bridge-links.js';
+import { clientsDisconnected, nextBridgeState, type Handshake } from './bridge-policy.js';
 import {
   CASCADE_XRAY_IMAGE, applyCascadeContainer, cascadeConfigs, cascadeContainer, cascadePortCandidates, cascadePortReachable, cascadeRunning, cascadeSni,
   openCascadeFirewall, pickCascadePort,
@@ -23,6 +24,8 @@ import {
 import {
   buildBridgeRules, expectedRuleCount, HEALTH_SCRIPT, panelPort, parseBridgeCheck, type BridgeRuleLink, type PanelForward,
 } from '../../../services/bridge-rules.js';
+export { DEFAULT_LINK_MODE, type LinkMode } from './bridge-links.js';
+export { BRIDGE_HOLD_MS, FAIL_STREAK_TO_ACTIVATE, OK_STREAK_TO_RELEASE } from './bridge-policy.js';
 export {
   buildBridgeRules, expectedRuleCount, HEALTH_SCRIPT, linkForwards, panelPort, parseBridgeCheck, parseHealth,
   type BridgeCheckResult, type BridgeRuleLink, type PanelForward,
@@ -39,39 +42,13 @@ export {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-/** Сколько проверок подряд с проблемой включают мост для страны */
-export const FAIL_STREAK_TO_ACTIVATE = 2;
-/** Сколько проверок подряд без проблем выключают мост */
-export const OK_STREAK_TO_RELEASE = 3;
-/** Минимальное время работы через мост после включения: пользователи не должны метаться между адресами */
-export const BRIDGE_HOLD_MS = 12 * 60 * 60 * 1000;
 /** Как часто мост проверяется по SSH (правила на месте, первые в цепочке FORWARD) */
 const HEALTH_INTERVAL_MS = 2 * 60 * 1000;
 const OFFLINE_THRESHOLD = 3;
 
-// Сигнал от клиентов (docs/bridges.md, «Сигнал от клиентов»)
-/** Сколько минут тишины у всех клиентов страны считается обрывом */
-const PASSIVE_SILENCE_MS = 15 * 60 * 1000;
-/** Обрывы старше этого не учитываются */
-const PASSIVE_LOOKBACK_MS = 6 * 60 * 60 * 1000;
-/** Последние рукопожатия «одновременно оборвавшихся» клиентов укладываются в это окно */
-const PASSIVE_CLUSTER_MS = 10 * 60 * 1000;
-const PASSIVE_MIN_CLIENTS = 3;
-/** Нода жива: рукопожатие клиента из другой страны не старше этого */
-const PASSIVE_ALIVE_MS = 5 * 60 * 1000;
-
-/**
- * Режим пары мост × нода: `main` — мост основной (запись через мост первой, прямая — запасной следом), `always` — только мост,
- * `auto` — мост, когда для страны действует «нужен мост», `off` — только прямой адрес.
- */
-export type LinkMode = 'main' | 'auto' | 'always' | 'off';
-const LINK_MODES: LinkMode[] = ['main', 'auto', 'always', 'off'];
-/** Режим новых привязок: мосты — основной путь для пользователей страны (docs/bridges.md) */
-export const DEFAULT_LINK_MODE: LinkMode = 'main';
 const COUNTRY = /^[a-z]{2}$/;
 
 type BridgeFieldValue = string | number | null;
-type LinkServerProjection = Pick<ServerRow, 'id' | 'host' | 'awg_port' | 'status'>;
 type CascadeLinkProjection = Pick<BridgeLinkRow, 'server_id' | 'listen_port' | 'cascade_pending'> &
   Pick<ServerRow, 'host' | 'protocol' | 'stub_port'> & {
     cascade_port: NonNullable<BridgeLinkRow['cascade_port']>;
@@ -575,49 +552,7 @@ export class BridgeService {
 
   private static async updateLinks(id: number, links: unknown): Promise<OperationResult> {
     const bridge = loadBridge(id);
-    if (!Array.isArray(links)) throw new HttpError(400, 'links должен быть массивом');
-    const wanted = new Map<number, LinkMode>();
-    for (const item of links as unknown[]) {
-      const input = objectRecord(item);
-      const serverId = Number(input.server_id);
-      const mode = (input.mode ?? DEFAULT_LINK_MODE) as LinkMode;
-      if (!Number.isInteger(serverId) || serverId <= 0) throw new HttpError(400, 'Некорректный идентификатор ноды');
-      if (!LINK_MODES.includes(mode)) throw new HttpError(400, 'Режим моста: main, auto, always или off');
-      wanted.set(serverId, mode);
-    }
-
-    const previous = db.prepare('SELECT * FROM bridge_links WHERE bridge_id = ?').all(id) as unknown as BridgeLinkRow[];
-    if (previous.some((link) => link.cascade_port !== null && !wanted.has(link.server_id))) {
-      throw new HttpError(409, 'Перед отвязкой ноды отключите её каскад XHTTP');
-    }
-    transaction(() => {
-      for (const serverId of wanted.keys()) {
-        const server = db.prepare('SELECT id, host, awg_port, status FROM servers WHERE id = ?').get(serverId) as unknown as LinkServerProjection | undefined;
-        if (!server) throw new HttpError(404, `Нода #${serverId} не найдена`);
-        if (net.isIPv6(server.host)) throw new HttpError(400, `Нода ${server.host}: мост поддерживает только IPv4-адреса и домены`);
-      }
-      const keep = [...wanted.keys()];
-      if (keep.length) {
-        db.prepare(`DELETE FROM bridge_links WHERE bridge_id = ? AND server_id NOT IN (${keep.map(() => '?').join(',')})`).run(id, ...keep);
-      } else {
-        db.prepare('DELETE FROM bridge_links WHERE bridge_id = ?').run(id);
-      }
-      for (const [serverId, mode] of wanted) {
-        const existing = db.prepare('SELECT listen_port FROM bridge_links WHERE bridge_id = ? AND server_id = ?').get(id, serverId);
-        if (existing) {
-          db.prepare('UPDATE bridge_links SET mode = ? WHERE bridge_id = ? AND server_id = ?').run(mode, id, serverId);
-          continue;
-        }
-        const used = (db.prepare('SELECT listen_port FROM bridge_links WHERE bridge_id = ?').all(id) as unknown as Pick<BridgeLinkRow, 'listen_port'>[])
-          .map((row) => row.listen_port);
-        const server = db.prepare('SELECT awg_port FROM servers WHERE id = ?').get(serverId) as unknown as Pick<ServerRow, 'awg_port'> | undefined;
-        if (!server) throw new HttpError(404, `Нода #${serverId} не найдена`);
-        // Порт панели занят пересылкой панели, если она включена на этом мосту
-        const exclude = [...used, bridge.ssh_port, ...(bridge.panel_forward ? [panelPort()] : [])];
-        const port = exclude.includes(server.awg_port) ? stubPortCandidates(exclude, null, 1)[0] : server.awg_port;
-        db.prepare('INSERT INTO bridge_links (bridge_id, server_id, listen_port, mode) VALUES (?, ?, ?, ?)').run(id, serverId, port, mode);
-      }
-    });
+    const previous = replaceBridgeLinks(bridge, links);
 
     if (bridge.status === 'uninstalled') return { success: true };
     db.prepare('UPDATE bridges SET needs_apply = 1 WHERE id = ?').run(id);
@@ -625,18 +560,7 @@ export class BridgeService {
     if (result.success) return result;
 
     // Мост не принял правила: возвращаем прежние привязки (подписки не должны раздавать неработающий адрес)
-    transaction(() => {
-      db.prepare('DELETE FROM bridge_links WHERE bridge_id = ?').run(id);
-      const insert = db.prepare(`
-        INSERT INTO bridge_links (bridge_id, server_id, listen_port, mode, check_ok, checked_at, cascade_port, cascade_secret, cascade_pending)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `);
-      for (const l of previous) {
-        if (db.prepare('SELECT 1 FROM servers WHERE id = ?').get(l.server_id)) {
-          insert.run(id, l.server_id, l.listen_port, l.mode, l.check_ok, l.checked_at, l.cascade_port, l.cascade_secret, l.cascade_pending);
-        }
-      }
-    });
+    restoreBridgeLinks(id, previous);
     return { success: false, error: `${result.error}. Привязки моста возвращены к прежним.` };
   }
 
@@ -847,24 +771,8 @@ export class BridgeService {
     const rows = db.prepare(`
       SELECT c.last_handshake, sub.country FROM clients c LEFT JOIN subscribers sub ON sub.id = c.subscriber_id
       WHERE c.server_id = ? AND c.enabled = 1 AND c.last_handshake IS NOT NULL
-    `).all(serverId) as { last_handshake: string; country: string | null }[];
-    const own: number[] = [];
-    let othersAlive = false;
-    for (const r of rows) {
-      const at = Date.parse(r.last_handshake);
-      if (!Number.isFinite(at)) continue;
-      if (r.country === country) {
-        if (now - at <= PASSIVE_LOOKBACK_MS) own.push(at);
-      } else if (now - at <= PASSIVE_ALIVE_MS) {
-        othersAlive = true;
-      }
-    }
-    if (!othersAlive || own.length < PASSIVE_MIN_CLIENTS) return false;
-    const last = Math.max(...own);
-    if (now - last < PASSIVE_SILENCE_MS) return false;
-    const cluster = own.filter((t) => t >= last - PASSIVE_CLUSTER_MS).length;
-    const activeHour = own.filter((t) => t >= last - 60 * 60 * 1000).length;
-    return cluster >= PASSIVE_MIN_CLIENTS && cluster >= 0.6 * activeHour;
+    `).all(serverId) as unknown as Handshake[];
+    return clientsDisconnected(rows, country, now);
   }
 
   /**
@@ -893,43 +801,15 @@ export class BridgeService {
       for (const pair of pairs) {
         // Нода не отвечает панели — мост тут не поможет, состояние не меняется
         if (pair.status !== 'online') continue;
-        const state = (select.get(pair.server_id, pair.country) as unknown as BridgeStateRow | undefined) ?? {
-          server_id: pair.server_id, country: pair.country, active: 0, fail_streak: 0, ok_streak: 0, reason: null, changed_at: null,
-        };
-        let { active, fail_streak: fail, ok_streak: ok, reason, changed_at: changedAt } = state;
-
-        const probed = settings.enabled && settings.countries.includes(pair.country);
-        const probe = results.get(`${pair.server_id}:${pair.country}`);
-        // Неподтверждённая журналом заглушка (например, при недоступности SSH) ничего не доказывает:
-        // такая проверка не должна ни гасить мост, ни восстанавливать его (инвариант 37)
-        const probeVerified = probe ? probe.method !== 'stub' || probe.verified : false;
-        const probeProblem = probeVerified && probe ? probe.total_nodes > 0 && probe.ok_nodes * 2 < probe.total_nodes : false;
-        const passive = this.passiveSuspect(pair.server_id, pair.country, now);
-
-        if (fromProbe && probeVerified) {
-          if (probeProblem) {
-            fail++;
-            ok = 0;
-          } else {
-            ok++;
-            fail = 0;
-          }
-        }
-
-        if (!active && (passive || fail >= FAIL_STREAK_TO_ACTIVATE)) {
-          active = 1;
-          reason = passive ? 'clients' : 'probe';
-          changedAt = new Date(now).toISOString();
-        } else if (active && !passive && !probeProblem) {
-          const held = !changedAt || now - Date.parse(changedAt) >= BRIDGE_HOLD_MS;
-          // Без проверки из этой страны мост выключается по истечении срока, если клиенты больше не обрываются
-          if (held && (probed ? ok >= OK_STREAK_TO_RELEASE : true)) {
-            active = 0;
-            reason = null;
-            changedAt = new Date(now).toISOString();
-          }
-        }
-        upsert.run(pair.server_id, pair.country, active, fail, ok, reason, changedAt);
+        const previous = select.get(pair.server_id, pair.country) as unknown as BridgeStateRow | undefined;
+        const state = nextBridgeState(previous, {
+          now,
+          fromProbe,
+          countryProbed: settings.enabled && settings.countries.includes(pair.country),
+          probe: results.get(`${pair.server_id}:${pair.country}`),
+          passive: this.passiveSuspect(pair.server_id, pair.country, now),
+        });
+        upsert.run(pair.server_id, pair.country, state.active, state.fail_streak, state.ok_streak, state.reason, state.changed_at);
       }
     });
   }

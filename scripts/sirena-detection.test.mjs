@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createSirenaDetection } from '../plugins/sirena/core/detection.mjs';
+import { timedDetection } from './sirena-test-clock.mjs';
 
 const ts = seconds => new Date(Date.parse('2026-03-16T00:00:00Z') + Math.round(1000 * seconds)).toISOString();
 const ip = '192.0.2.11';
@@ -263,17 +264,22 @@ test('Одно событие не может одновременно выпо�
   assert.deepEqual(det.replay(chain, { from: ts(0.1) }).matches, []);
 });
 
-test('Старая цепочка не переоткрывается из-за свежего события за пределами эпизода', t => {
+test('Старая цепочка не переоткрывается из-за свежего события за пределами эпизода', t => timedDetection(() => {
   const { det, add } = fixture(t);
   const chain = { ...base, threshold: 1, window_sec: 10,
     steps: [{ event_type: 'check' }, { event_type: 'review' }, { event_type: 'done' }] };
   const a = add(10), b = add(14, { event_type: 'review' }), c = add(16, { event_type: 'done' });
-  assert.deepEqual(det.match([add(15)], [chain]).matches, []);
-  assert.deepEqual(det.match([add(5)], [chain]).matches, []);
+  function matches(event) {
+    const result = det.match([event], [chain]);
+    assert.equal(result.truncated, false);
+    return result.matches;
+  }
+  assert.deepEqual(matches(add(15)), []);
+  assert.deepEqual(matches(add(5)), []);
   const row = add(13, { event_type: 'review' });
-  assert.deepEqual(det.match([row], [chain]).matches[0].event_ids, [a.id, row.id, c.id]);
-  assert.deepEqual(det.match([a], [chain]).matches[0].event_ids, [a.id, b.id, c.id]);
-});
+  assert.deepEqual(matches(row)[0].event_ids, [a.id, row.id, c.id]);
+  assert.deepEqual(matches(a)[0].event_ids, [a.id, b.id, c.id]);
+}));
 
 test('События с разных машин не смешиваются автоматически', t => {
   const { det, add } = fixture(t);
@@ -553,6 +559,10 @@ function reference(rows, stages, fresh, threshold, distinct) {
 
 test('Сверка скользящих окон и цепочек с полным перебором на коротких историях', t => {
   const { det, db, add } = fixture(t);
+  // Compare match semantics independently of scheduling pauses. The budget
+  // exhaustion test above advances this same clock past the real deadline.
+  let ticks = 0;
+  t.mock.method(performance, 'now', () => ++ticks / 1000);
   let seed = 316;
   const rand = n => {
     seed = (1664525 * seed + 1013904223) >>> 0;
@@ -588,8 +598,13 @@ function checkPlan(db, sql) {
 }
 
 test('Шумный поток SSH не требует загрузки истории всех нод, окна используют индексы', t => {
-  const { db, add } = fixture(t);
   const bench = process.env.SIRENA_DETECTION_BENCH === '1';
+  // Disk contention must not turn a query-plan assertion into a timing test.
+  return bench ? noisyFlow(t, true) : timedDetection(() => noisyFlow(t, false));
+});
+
+function noisyFlow(t, bench) {
+  const { db, add } = fixture(t);
   const n = bench ? 100000 : 2048;
   db.prepare(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<?)
     INSERT INTO plg_sirena_events (ts,origin,server_id,suppressed,event_type,category,count,src_ip,username)
@@ -647,4 +662,4 @@ test('Шумный поток SSH не требует загрузки исто�
   assert.ok(review.truncated);
   assert.ok(review.scanned <= (bench ? 5000 : 100));
   for (const sql of queries) checkPlan(db, sql);
-});
+}

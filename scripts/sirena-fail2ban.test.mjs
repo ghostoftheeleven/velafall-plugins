@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {fixture,ssh,login,noop,stamp} from './sirena-studio-fixture.mjs';
+import {timedDetection} from './sirena-test-clock.mjs';
 import {mount} from '../plugins/sirena/client.mjs';
 
 const brute=(id,ip,count=10,extra={})=>ssh(id,{count,src_ip:ip,...extra});
@@ -453,9 +454,11 @@ test('при завершении ожидания число попыток п�
   const {api,sync,db,f2bState}=fixture(t);
   Object.assign(f2bState,f2bActive([]));
   await api('post /nodes/:id/fail2ban/refresh',{},{id:1});
-  await sync(1,[brute(1,'192.0.2.1',6,{details:{reason:'failed_password'}})]);
+  // Both batches must complete foreground detection before the pending window is checked.
+  const batch=id=>timedDetection(()=>sync(1,[brute(id,'192.0.2.1',6,{details:{reason:'failed_password'}})]));
+  await batch(1);
   assert.equal(bruteAlerts(db).length,0);
-  await sync(1,[brute(2,'192.0.2.1',6,{details:{reason:'failed_password'}})]);
+  await batch(2);
   assert.equal(bruteAlerts(db).length,0,'второй пакет тоже ждёт');
   assert.equal(pending(db).items.length,1,'один объединённый элемент');
   ageSnap(db);
@@ -538,7 +541,7 @@ test('клиент: «Проверить все» опрашивает ноды 
   });
   await new Promise(r=>setTimeout(r,40));
   const fakeBtn={
-    dataset:{},
+    dataset:{f2bCheckAll:''},
     hasAttribute:(a)=>a==='data-f2b-check-all',
     closest:(sel)=>sel.includes('[data-f2b-check-all]')?fakeBtn:null,
     disabled:false,

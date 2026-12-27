@@ -1,7 +1,8 @@
 export function registerSirenaApi(env) {
   const {db,router,HttpError,asyncHandler,parseId,transaction}=env.ctx;
-  const {requireAdmin,requireOperator,operatorActor,recordAuditAction,buildCasePayload,notifyLive,getSettings,
+  const {requireAdmin,requireOperator,operatorActor,recordAuditAction,parseJsonSafe,notifyLive,getSettings,
     codec,packages,store,jobs,alerts,sources,detection,hunt,now}=env;
+  const buildCasePayload = createSirenaCases({ db, HttpError, parseJsonSafe, decorate, now });
   const owner=req=>[req.user.role,req.user.id??'',operatorActor(req)].join('/');
   const limited=req=>req.user.role!=='admin';
   const id=v=>{
@@ -176,17 +177,5 @@ export function registerSirenaApi(env) {
       lagging:nodes.filter(n=>n.partial||n.lag_seconds==null||n.lag_seconds>grace).length,
       gaps:nodes.reduce((s,n)=>s+n.gap_count,panel?.gap_count||0)};
   }
-  function evidence(alert) {
-    const row=db.prepare('SELECT * FROM plg_sirena_evidence WHERE alert_id=?').get(alert.id);
-    const links=db.prepare(`SELECT count(*) n,min(ts) first_ts,max(coalesce(end_ts,ts)) last_ts FROM plg_sirena_events
-      WHERE id IN (SELECT event_id FROM plg_sirena_alert_events WHERE alert_id=? UNION SELECT ?)`).get(alert.id,alert.sample_event_id);
-    const related_alerts=db.prepare(`SELECT a.id,a.title,a.severity,a.status,a.server_id,coalesce(s.name,a.server_label) server_name,a.last_seen_at
-      FROM plg_sirena_alerts a LEFT JOIN servers s ON s.id=a.server_id WHERE a.id IN
-       (SELECT a FROM plg_sirena_relations WHERE b=? UNION SELECT b FROM plg_sirena_relations WHERE a=?) ORDER BY last_seen_at DESC`).all(alert.id,alert.id);
-    return {total_events:links.n,related_alerts,evidence:{rule_id:alert.rule_id,rule_version:row?.rule_version||1,reason:row?.reason||alert.description,
-      group:JSON.parse(row?.group_json||'{}'),first_ts:links.first_ts||row?.first_ts||alert.first_seen_at,
-      last_ts:links.last_ts||row?.last_ts||alert.last_seen_at,complete:row?.complete!==0&&!alert.evidence_lost,
-      lost:alert.evidence_lost}};
-  }
-  return {scoped,decorate,evidence,overview};
+  return {scoped,decorate,buildCasePayload,overview};
 }

@@ -78,8 +78,13 @@
 
 ## Воспроизводимая проверка
 
+Исходник коллектора находится в [`plugins/sirena/collector.py`](../plugins/sirena/collector.py). В [`deployment.mjs`](../plugins/sirena/deployment.mjs) задаются его версия `AGENT_VERSION` и сценарий установки. Файл `collector-1.4.4.py` хранит прежний вариант для отката и проверяется по закреплённой контрольной сумме.
+
+После правки выполните `node scripts/build-sirena.mjs`, затем `node scripts/build-sirena-midnight.mjs`. Первая команда встраивает коллектор, установку и укороченный сценарий опроса в серверный модуль. Вторая обновляет `worker.sh`. Обе сборки используют один исходник коллектора.
+
 Запустите из корня репозитория с доступной в локальной истории ревизией 0c41011dd2c9c583756322160c20992d77924315.
 
+    node scripts/build-sirena.mjs --check
     node scripts/build-sirena-midnight.mjs --check
     node --test scripts/sirena-collector.test.mjs scripts/agent-sirena-midnight.test.mjs
     node scripts/sirena-collector-bench.mjs

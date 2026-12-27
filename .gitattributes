@@ -1,4 +1,20 @@
 *.mjs text eol=lf
 *.py text eol=lf
 *.sh text eol=lf
+plugins/sirena/ui/*.css text eol=lf
 catalog.json text eol=lf
+# Required by the single-file SDK. Review the corresponding module and script sources.
+plugins/*/worker.sh linguist-generated=true
+plugins/adguard-home/server.mjs linguist-generated=true
+plugins/amneziawg/server.mjs linguist-generated=true
+plugins/caddy-manager/server.mjs linguist-generated=true
+plugins/midnight-protocol/server.mjs linguist-generated=true
+plugins/rustdesk/server.mjs linguist-generated=true
+plugins/sirena/server.mjs linguist-generated=true
+plugins/stalwart-mail/server.mjs linguist-generated=true
+plugins/vless-reality/server.mjs linguist-generated=true
+plugins/sirena/client.mjs linguist-generated=true
+plugins/sirena/standalone.mjs linguist-generated=true
+plugins/sirena/ui/geography.mjs linguist-generated=true
+plugins/privatebin/client.mjs linguist-generated=true
+plugins/librespeed/client.mjs linguist-generated=true

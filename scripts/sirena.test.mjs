@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { register } from '../plugins/sirena/server.mjs';
+import { AGENT_SCRIPT, register } from '../plugins/sirena/server.mjs';
 
 const noop = () => {};
 const marked = (kind, data) =>
@@ -474,13 +474,9 @@ test('Клиент: автообновление событий сохраняе
 });
 
 test('Парсеры агента: VPN/прокси, Docker-сервисы, Web/WAF/БД/FTP и системные PAM/cron/OOM/ClamAV/firewall', () => {
-  const src = fs.readFileSync(new URL('../plugins/sirena/server.mjs', import.meta.url), 'utf8');
-  const match = src.match(/const AGENT_SCRIPT = String\.raw`([\s\S]*?)`;/);
-  assert.ok(match, 'AGENT_SCRIPT not found');
-
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sirena-parsers-'));
   const agentFile = path.join(tmpDir, 'agent.py');
-  fs.writeFileSync(agentFile, match[1], 'utf8');
+  fs.writeFileSync(agentFile, AGENT_SCRIPT, 'utf8');
 
   const pyTest = `
 import importlib.util, json, sys
@@ -637,13 +633,9 @@ test('Корреляция и модули: новые категории (vpn, 
 });
 
 test('Агент не подавляет suspicious_exec по подстроке DEMENTIA_SIRENA, но скрывает только собственный процесс', () => {
-  const src = fs.readFileSync(new URL('../plugins/sirena/server.mjs', import.meta.url), 'utf8');
-  const match = src.match(/const AGENT_SCRIPT = String\.raw`([\s\S]*?)`;/);
-  assert.ok(match, 'AGENT_SCRIPT not found');
-
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sirena-exec-filter-'));
   const agentFile = path.join(tmpDir, 'agent.py');
-  fs.writeFileSync(agentFile, match[1], 'utf8');
+  fs.writeFileSync(agentFile, AGENT_SCRIPT, 'utf8');
 
   const pyTest = `
 import importlib.util, json, sys
@@ -678,18 +670,16 @@ print(json.dumps(events))
 });
 
 test('Journald SSH collector использует доверенные unit/comm и отбрасывает подделку logger -t sshd', () => {
-  const src = fs.readFileSync(new URL('../plugins/sirena/server.mjs', import.meta.url), 'utf8');
+  const src = AGENT_SCRIPT;
   assert.ok(src.includes('"_SYSTEMD_UNIT=ssh.service"'));
   assert.ok(src.includes('"_SYSTEMD_UNIT=sshd.service"'));
   assert.ok(src.includes('"_SYSTEMD_UNIT=sshd@.service"'));
   assert.ok(src.includes('"_COMM=sshd"'));
   assert.ok(!src.includes('"-t", "sshd"'), 'collector must not trust SYSLOG_IDENTIFIER=sshd');
 
-  const match = src.match(/const AGENT_SCRIPT = String\.raw`([\s\S]*?)`;/);
-  assert.ok(match, 'AGENT_SCRIPT not found');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sirena-journal-filter-'));
   const agentFile = path.join(tmpDir, 'agent.py');
-  fs.writeFileSync(agentFile, match[1], 'utf8');
+  fs.writeFileSync(agentFile, AGENT_SCRIPT, 'utf8');
 
   const pyTest = `
 import importlib.util, json, sys
@@ -908,6 +898,10 @@ function failedLogin(src_ip, patch = {}) {
     count: 10, ts: new Date().toISOString(), ...patch };
 }
 async function automationFixture(t, patch = {}) {
+  // The synchronous detection phase must complete for the policy assertions.
+  // Event timestamps and policy windows still use the real Date clock.
+  let ticks = 0;
+  t.mock.method(performance, 'now', () => ++ticks / 1000);
   const f = fixture(t);
   const { db, api, request, ssh } = f;
   await request('install');

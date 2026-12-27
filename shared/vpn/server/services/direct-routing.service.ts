@@ -1,6 +1,8 @@
 import { getSetting, setSetting } from '../../../db/index.js';
 import { HttpError, readTextLimited } from '../../../utils/http.js';
 import { isCidr6, parseCidr4 } from '../../../utils/cidr.js';
+import { COUNTRY_CODE, geoKey, getCountryNetworks, readDirectRouting, type DirectRoutingSettings } from './direct-routing-store.js';
+export { getCountryNetworks, readDirectRouting, type DirectRoutingSettings } from './direct-routing-store.js';
 import { invalidateAllowedIpsCache } from '../../amneziawg/services/allowed-ips.js';
 export { awgAllowedIps, invalidateAllowedIpsCache } from '../../amneziawg/services/allowed-ips.js';
 
@@ -13,18 +15,6 @@ export { awgAllowedIps, invalidateAllowedIpsCache } from '../../amneziawg/servic
  * Выдача подписок синхронная и не ходит в сеть: списки сетей стран скачиваются при сохранении настроек и по кнопке «Обновить».
  */
 
-export interface DirectRoutingSettings {
-  enabled: boolean;
-  /** Коды стран ISO 3166-1 alpha-2 в нижнем регистре */
-  countries: string[];
-  /** Домены (суффиксы): `ru`, `example.com` */
-  domains: string[];
-  /** Свои сети IPv4/IPv6 */
-  cidrs: string[];
-  /** Исключать сети стран и свои IPv4 из AllowedIPs конфигов AmneziaWG */
-  awg: boolean;
-}
-
 export interface DirectCountryStatus {
   country: string;
   /** Сколько сетей IPv4 в списке, 0 — список ещё не загружен */
@@ -34,7 +24,6 @@ export interface DirectCountryStatus {
 
 export const MAX_DIRECT_COUNTRIES = 20;
 export const MAX_DIRECT_ENTRIES = 500;
-const COUNTRY_CODE = /^[a-z]{2}$/;
 const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const GEO_SOURCE = 'https://www.ipdeny.com/ipblocks/data/aggregated';
 const MAX_GEO_LINES = 30000;
@@ -92,25 +81,6 @@ function toList(value: unknown, label: string, normalize: (item: string) => stri
   return out;
 }
 
-function parseStored(key: string): string[] {
-  try {
-    const parsed = JSON.parse(getSetting(key) ?? '[]');
-    return Array.isArray(parsed) ? parsed.filter((v) => typeof v === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-export function readDirectRouting(): DirectRoutingSettings {
-  return {
-    enabled: getSetting('direct_enabled') === '1',
-    countries: parseStored('direct_countries').filter((c) => COUNTRY_CODE.test(c)),
-    domains: parseStored('direct_domains'),
-    cidrs: parseStored('direct_cidrs'),
-    awg: getSetting('direct_awg') === '1',
-  };
-}
-
 /** Проверяет и сохраняет настройки; возвращает сохранённые и список стран, чьи сети нужно (пере)загрузить */
 export function updateDirectRouting(body: Record<string, unknown>): { settings: DirectRoutingSettings; missing: string[] } {
   const next = readDirectRouting();
@@ -137,8 +107,6 @@ export function updateDirectRouting(body: Record<string, unknown>): { settings: 
 
 // ── Сети стран ──────────────────────────────────────────────────────────
 
-const geoKey = (country: string) => `geo_v4_${country}`;
-
 /** Разбор списка сетей страны: только строгие IPv4 CIDR, остальное отбрасывается */
 export function parseGeoList(text: string): string[] {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -146,11 +114,6 @@ export function parseGeoList(text: string): string[] {
   const out = lines.filter((l) => /^\d{1,3}(?:\.\d{1,3}){3}\/\d{1,2}$/.test(l) && parseCidr4(l));
   if (!out.length) throw new Error('В ответе нет ни одной сети');
   return out;
-}
-
-export function getCountryNetworks(country: string): string[] | null {
-  const raw = getSetting(geoKey(country));
-  return raw ? raw.split('\n') : null;
 }
 
 export function countryStatuses(countries: string[]): DirectCountryStatus[] {

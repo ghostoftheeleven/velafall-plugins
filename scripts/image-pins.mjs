@@ -131,9 +131,11 @@ function pushRef(out, candidate, source) {
   if (!candidate || candidate.includes('${') || !IMAGE_SHAPE_RE.test(candidate)) return;
   if (!parseImageRef(candidate)) return;
   const key = candidate.replace(DIGEST_RE, '');
-  if (!out.has(key)) out.set(key, { ref: candidate, sources: new Set(), pinnedOccurrences: 0, unpinnedOccurrences: 0 });
+  if (!out.has(key)) out.set(key, { ref: candidate, sources: new Set(), digests: new Set(), pinnedOccurrences: 0, unpinnedOccurrences: 0 });
   const entry = out.get(key);
-  if (DIGEST_RE.test(candidate)) {
+  const digest = candidate.match(DIGEST_RE)?.[0];
+  if (digest) {
+    entry.digests.add(digest);
     entry.ref = candidate;
     entry.pinnedOccurrences += 1;
   } else {
@@ -142,9 +144,8 @@ function pushRef(out, candidate, source) {
   entry.sources.add(source);
 }
 
-/** Извлекает ссылки на образы из server.mjs runtime-плагина. */
-export function extractPluginImageRefs(text, source = 'plugin') {
-  const out = new Map();
+/** Извлекает ссылки на образы из исходников JS и сценариев установки. */
+export function extractPluginImageRefs(text, source = 'plugin', out = new Map()) {
   for (const match of text.matchAll(JS_IMAGE_CONST_RE)) pushRef(out, match[1], source);
   for (const match of text.matchAll(SHELL_IMAGE_ASSIGN_RE)) pushRef(out, match[1], source);
   for (const match of text.matchAll(DOCKER_PULL_LITERAL_RE)) pushRef(out, match[1], source);
@@ -152,8 +153,7 @@ export function extractPluginImageRefs(text, source = 'plugin') {
 }
 
 /** Извлекает базовые образы из Dockerfile. */
-export function extractDockerfileImageRefs(text, source = 'Dockerfile') {
-  const out = new Map();
+export function extractDockerfileImageRefs(text, source = 'Dockerfile', out = new Map()) {
   for (const match of text.matchAll(DOCKERFILE_FROM_RE)) pushRef(out, match[1], source);
   return out;
 }
@@ -190,59 +190,47 @@ export function pinTextOccurrences(text, bareRef, pinned) {
   return { text: out };
 }
 
-/** Собирает карту всех образов репозитория: каталог + server.mjs плагинов + Dockerfile. */
+/** Собирает карту образов по каталогу, исходным файлам плагинов и Dockerfile. */
 export function collectImageRefs(root = repoRoot) {
   const refs = new Map();
-  const addAll = (found) => {
-    for (const [key, entry] of found) {
-      if (!refs.has(key)) refs.set(key, { ref: entry.ref, sources: new Set(), pinnedOccurrences: 0, unpinnedOccurrences: 0 });
-      const target = refs.get(key);
-      if (DIGEST_RE.test(entry.ref)) target.ref = entry.ref;
-      target.pinnedOccurrences += entry.pinnedOccurrences;
-      target.unpinnedOccurrences += entry.unpinnedOccurrences;
-      for (const s of entry.sources) target.sources.add(s);
-    }
-  };
-
   const catalogPath = path.join(root, 'catalog.json');
   if (fs.existsSync(catalogPath)) {
     const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
-    const found = new Map();
     for (const plugin of catalog.plugins ?? []) {
-      if (plugin?.docker?.image) pushRef(found, plugin.docker.image, 'catalog.json');
+      if (plugin?.docker?.image) pushRef(refs, plugin.docker.image, 'catalog.json');
     }
-    addAll(found);
   }
 
-  const pluginsDir = path.join(root, 'plugins');
-  if (fs.existsSync(pluginsDir)) {
-    for (const entry of fs.readdirSync(pluginsDir, { withFileTypes: true }).sort()) {
-      if (!entry.isDirectory()) continue;
-      const serverPath = path.join(pluginsDir, entry.name, 'server.mjs');
-      if (fs.existsSync(serverPath)) {
-        addAll(extractPluginImageRefs(fs.readFileSync(serverPath, 'utf8'), `plugins/${entry.name}/server.mjs`));
-      }
-      const dockerfilePath = path.join(pluginsDir, entry.name, 'Dockerfile');
-      if (fs.existsSync(dockerfilePath)) {
-        addAll(extractDockerfileImageRefs(fs.readFileSync(dockerfilePath, 'utf8'), `plugins/${entry.name}/Dockerfile`));
-      }
-    }
+  for (const file of pluginInputs(root)) {
+    const source = path.relative(root, file).split(path.sep).join('/');
+    const extract = path.basename(file) === 'Dockerfile' ? extractDockerfileImageRefs : extractPluginImageRefs;
+    extract(fs.readFileSync(file, 'utf8'), source, refs);
   }
   return refs;
 }
 
-/** Файлы, в которых может встречаться ссылка: каталог, server.mjs и Dockerfile всех плагинов. */
-function targetFiles(root) {
-  const files = [path.join(root, 'catalog.json')];
+// Pin the same sources that were scanned. build-workers.mjs regenerates the
+// runtime bundles and the corresponding WSS workers from those sources.
+function* pluginInputs(root) {
   const pluginsDir = path.join(root, 'plugins');
+  if (!fs.existsSync(pluginsDir)) return;
   for (const entry of fs.readdirSync(pluginsDir, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
-    for (const name of ['server.mjs', 'Dockerfile']) {
-      const p = path.join(pluginsDir, entry.name, name);
-      if (fs.existsSync(p)) files.push(p);
-    }
+    const dir = path.join(pluginsDir, entry.name);
+    const runtime = path.join(dir, 'runtime.mjs');
+    const bundle = path.join(dir, 'server.mjs');
+    if (fs.existsSync(runtime)) {
+      yield runtime;
+      const scripts = path.join(dir, 'scripts');
+      if (fs.existsSync(scripts)) {
+        for (const name of fs.readdirSync(scripts).sort()) {
+          if (name.endsWith('.sh')) yield path.join(scripts, name);
+        }
+      }
+    } else if (fs.existsSync(bundle)) yield bundle;
+    const dockerfile = path.join(dir, 'Dockerfile');
+    if (fs.existsSync(dockerfile)) yield dockerfile;
   }
-  return files;
 }
 
 async function main() {
@@ -253,6 +241,7 @@ async function main() {
   }
   const refs = collectImageRefs(repoRoot);
   const unpinned = [];
+  const conflicts = [];
   const exceptions = [];
   const pinnedAlready = [];
   const todo = new Map();
@@ -263,7 +252,9 @@ async function main() {
       exceptions.push(`${bare} — ${exception.reason}`);
       continue;
     }
-    if (entry.unpinnedOccurrences > 0 || !DIGEST_RE.test(entry.ref)) {
+    if (entry.digests.size > 1) {
+      conflicts.push(bare + ' (' + [...entry.sources].join(', ') + ')');
+    } else if (entry.unpinnedOccurrences > 0 || !entry.digests.size) {
       unpinned.push(bare);
     } else {
       pinnedAlready.push(bare);
@@ -275,9 +266,10 @@ async function main() {
   if (mode === 'check') {
     for (const line of exceptions) console.log(`skip  ${line}`);
     for (const bare of pinnedAlready) console.log(`pin   ${bare}`);
-    if (unpinned.length) {
+    if (unpinned.length || conflicts.length) {
+      for (const label of conflicts) console.error('РАЗНЫЕ DIGEST  ' + label);
       for (const bare of unpinned) console.error(`НЕ ЗАКРЕПЛЁН  ${bare}`);
-      console.error(`\n${unpinned.length} образ(ов) без digest — выполните: node scripts/image-pins.mjs pin`);
+      console.error(`\n${unpinned.length + conflicts.length} образ(ов) без однозначного digest — выполните: node scripts/image-pins.mjs pin`);
       process.exit(1);
     }
     console.log('все образы закреплены по digest');
@@ -305,7 +297,7 @@ async function main() {
 
 export function updateImageFiles(root, resolved, mode) {
   const changedFiles = [];
-  for (const file of targetFiles(root)) {
+  for (const file of [path.join(root, 'catalog.json'), ...pluginInputs(root)]) {
     let text = fs.readFileSync(file, 'utf8');
     let changed = false;
     for (const [bare, digest] of resolved) {

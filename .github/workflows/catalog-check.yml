@@ -20,7 +20,12 @@ jobs:
         with:
           node-version: '22'
 
-      - run: node scripts/build-workers.mjs --check
+      - name: Check generated modules and workers
+        run: |
+          node scripts/build-sirena.mjs --check
+          node scripts/build-sirena-client.mjs --check
+          node scripts/build-docker-clients.mjs --check
+          node scripts/build-workers.mjs --check
 
       - name: Validate catalog pins and SHA-256
         env:

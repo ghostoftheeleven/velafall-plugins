@@ -241,6 +241,7 @@ test('weekly digest workflow keeps refresh.log outside the worktree and preserve
   assert.ok(workflow.includes('node scripts/refresh-image-digests.mjs 2>&1 | tee "$RUNNER_TEMP/refresh.log"'));
   assert.ok(workflow.includes('grep \'^PUBLISHED=\' "$RUNNER_TEMP/refresh.log"'));
   assert.ok(!workflow.includes('tee refresh.log'));
+  assert.ok(workflow.includes("'plugins/*/worker.sh'") && workflow.includes('node scripts/publish-extensions.mjs'));
 });
 
 test('real repository scan finds the known image inventory', () => {
@@ -261,4 +262,37 @@ test('real repository scan finds the known image inventory', () => {
   for (const ref of expected) {
     assert.ok(refs.has(ref), `ожидается образ ${ref}`);
   }
+});
+
+test('pin updates both runtime and shell sources, leaving the generated bundle for the builder', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-source-pins-'));
+  t.after(() => fs.rmSync(root, { force: true, recursive: true }));
+  const plugin = path.join(root, 'plugins', 'sample');
+  fs.mkdirSync(path.join(plugin, 'scripts'), { recursive: true });
+  const image = 'example.com/team/service:1.0.0';
+  const digest = 'sha256:' + 'c'.repeat(64);
+  fs.writeFileSync(path.join(root, 'catalog.json'), '{"plugins":[]}');
+  fs.writeFileSync(path.join(plugin, 'runtime.mjs'), "const IMAGE = '" + image + "';\n");
+  fs.writeFileSync(path.join(plugin, 'scripts', 'deploy.sh'), 'IMAGE=' + image + '\n');
+  const old = "const IMAGE = '" + image + "';\n";
+  fs.writeFileSync(path.join(plugin, 'server.mjs'), old);
+  assert.equal(collectImageRefs(root).get(image).unpinnedOccurrences, 2);
+  const files = updateImageFiles(root, new Map([[image, digest]]), 'pin');
+  assert.equal(files.length, 2);
+  const updated = collectImageRefs(root).get(image);
+  assert.equal(updated.unpinnedOccurrences, 0);
+  assert.equal(updated.pinnedOccurrences, 2);
+  assert.equal(updated.ref, image + '@' + digest);
+  assert.equal(fs.readFileSync(path.join(plugin, 'server.mjs'), 'utf8'), old);
+  fs.mkdirSync(path.join(root, 'scripts'));
+  const cli = path.join(root, 'scripts/image-pins.mjs');
+  fs.copyFileSync(imagePinsPath, cli);
+  const check = () => spawnSync(process.execPath, [cli, 'check'], { cwd: root, encoding: 'utf8' });
+  assert.equal(check().status, 0);
+  fs.writeFileSync(path.join(plugin, 'scripts', 'deploy.sh'), 'IMAGE=' + image + '@sha256:' + 'd'.repeat(64) + '\n');
+  const conflict = check();
+  assert.equal(conflict.status, 1, conflict.stdout + conflict.stderr);
+  assert.match(conflict.stderr, /РАЗНЫЕ DIGEST.*runtime\.mjs.*deploy\.sh/);
+  updateImageFiles(root, new Map([[image, digest]]), 'pin');
+  assert.equal(check().status, 0);
 });

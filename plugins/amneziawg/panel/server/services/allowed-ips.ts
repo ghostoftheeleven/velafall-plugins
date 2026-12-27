@@ -1,5 +1,5 @@
 import { complementCidrs, mergeRanges, parseCidr4, type Range } from '../../../utils/cidr.js';
-import { readDirectRouting, getCountryNetworks } from '../../vpn/services/direct-routing.service.js';
+import { readDirectRouting, getCountryNetworks } from '../../vpn/services/direct-routing-store.js';
 
 let allowedIpsCache: { key: string; value: string[] } | null = null;
 

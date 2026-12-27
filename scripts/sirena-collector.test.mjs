@@ -8,6 +8,10 @@ import test from 'node:test';
 import { AGENT_SCRIPT, AGENT_VERSION, DEPLOY_SCRIPT, LEGACY_COLLECTOR_SHA256 } from '../plugins/sirena/server.mjs';
 
 const root = new URL('../plugins/sirena/', import.meta.url);
+test('the collector shipped by Sirena matches its Python source byte for byte', () => {
+  assert.ok(readFileSync(new URL('collector.py', root)).equals(Buffer.from(AGENT_SCRIPT)));
+});
+
 const python = (t, body, payload = {}, options = {}) => {
   const cwd = mkdtempSync(join(tmpdir(), 'sirena-collector-'));
   t.after(() => rmSync(cwd, { force: true, recursive: true }));

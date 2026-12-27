@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {isIP} from 'node:net';
 import {createSirenaStore,createSirenaRetention,createSirenaEvents,createSirenaDetection,createSirenaRecheck,sirenaRecheckMatch} from '../plugins/sirena/server.mjs';
 import {fixture,login,ssh} from './sirena-studio-fixture.mjs';
+import {timedDetection} from './sirena-test-clock.mjs';
 
 const incident='ssh_compromise_suspected';
 const ids=db=>db.prepare('SELECT rule_id FROM plg_sirena_alerts ORDER BY rule_id').all().map(row=>row.rule_id);
@@ -14,20 +15,13 @@ const put=(db,state)=>db.prepare("UPDATE plg_sirena_state SET body=? WHERE key='
 const risk={name:'Проверить вход',group_by:['src_ip','username'],threshold:3,
   steps:[{event_type:'ssh_failed'},{event_type:'ssh_login'}],window_sec:300,enabled:true,notify_tg:false};
 const pair=(id=1)=>[ssh(id,{count:3}),login(id+1)];
-// Deterministic preemption, including on CI with a fast SQLite cache. Do not
-// slow down the worker or change the actual time of any event.
-async function preempt(fn) {
-  const time=performance.now.bind(performance);
-  let step=0;
-  performance.now=()=>time()+100*(++step);
-  try {return await fn();} finally {delete performance.now;}
+function preempt(run) {
+  return timedDetection(run, tick => tick * 100);
 }
-async function partialWeb(sync) {
-  const time=performance.now.bind(performance);
-  let step=0;
+function partialWeb(sync) {
   const web=id=>ssh(id,{event_type:'web_access',category:'web',ts:new Date(Date.now()-5000+id).toISOString()});
-  performance.now=()=>time()+(++step>=6?64:0);
-  try {await sync(1,[web(1),web(2)]);} finally {delete performance.now;}
+  // Stop intake after the first row (60 ms) with time left to finish (80 ms).
+  return timedDetection(() => sync(1,[web(1),web(2)]), tick => tick >= 6 ? 64 : 0);
 }
 function directRecheck(t,{apply=()=>0,run=null}={}) {
   const env=fixture(t);
@@ -76,7 +70,8 @@ async function drain(api) {
 test('таймаут в момент записи переживает перезапуск и находит обе цепочки без нового опроса',async t=>{
   const {api,sync,db,restart,calls,writes}=fixture(t,{file:true});
   const {rule}=await api('post /detection',{rule:risk});
-  await sync(1,[ssh(1,{count:3})]);
+  await timedDetection(()=>sync(1,[ssh(1,{count:3})]));
+  assert.equal((await api('get /sources')).recheck.pending,0);
   const input=Array.from({length:100},(_,i)=>({id:i+2,category:'docker',event_type:'docker_event',title:'Событие',ts:new Date().toISOString()}));
   input.push(login(102,{raw_log:'private-payload'}));
   const result=await preempt(()=>sync(1,input));
@@ -145,6 +140,25 @@ test('очистка предыдущего шага цепочки до зап�
   assert.match(detection.warnings.join(' '),/удалены события/);
 });
 
+test('архивация просроченного события до повтора сохраняет запись и отмечает незавершённую проверку',async t=>{
+  const {api,sync,poll,db}=fixture(t,{file:true});
+  const ts=new Date(Date.now()-3*86400000).toISOString();
+  await preempt(()=>sync(1,[ssh(1,{ts,count:10})]));
+  assert.equal(queue(db).items.length,1);
+  await api('put /sources/policy',{max_gb:0.1,archive_gb:0.1,archive_days:31,category_days:{ssh:1}});
+  await poll();
+  const {storage,recheck,detection}=await drain(api);
+  assert.equal(storage.archived,1);
+  assert.equal(recheck.failed,1);
+  assert.equal(recheck.completed,0);
+  assert.equal(detection.truncated,true);
+  assert.match(detection.warnings.join(' '),/удалены события/);
+  assert.deepEqual(ids(db),[]);
+  const archive=await api('post /hunt',{q:'category=ssh LAST 7d',origin:'archive'});
+  assert.equal(archive.events[0].event_type,'ssh_failed');
+  assert.equal(archive.events[0].count,10);
+});
+
 test('повтор учитывает блокировки Fail2ban и при приёме, и к моменту решения',async t=>{
   const {api,sync,db}=fixture(t,{file:true});
   const other='192.0.2.2';
@@ -162,11 +176,7 @@ test('повтор учитывает блокировки Fail2ban и при п
 test('частичная группа меняет итоговый образец и создаёт ровно одно полное дело',async t=>{
   const {api,sync,db}=fixture(t,{file:true});
   await api('post /detection',{rule:{name:'Проверить HTTP',steps:[{event_type:'web_access'}],group_by:['server_id'],threshold:1}});
-  const time=performance.now.bind(performance);
-  let step=0;
-  const web=id=>ssh(id,{event_type:'web_access',category:'web',ts:new Date(Date.now()-5000+id).toISOString()});
-  performance.now=()=>time()+(++step>=6?64:0);
-  try {await sync(1,[web(1),web(2)]);} finally {delete performance.now;}
+  await partialWeb(sync);
   assert.equal(queue(db).items.length,1);
   assert.deepEqual(ids(db),[]);
   const {recheck}=await drain(api);

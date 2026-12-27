@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { register } from '../plugins/vless-reality/server.mjs';
+import { register as registerVless } from '../plugins/vless-reality/server.mjs';
+import { register as registerAwg } from '../plugins/amneziawg/server.mjs';
 
-function loadPlugin({ paused = false } = {}) {
+function loadPlugin({ paused = false, protocol = 'vless' } = {}) {
+  const register = protocol === 'awg' ? registerAwg : registerVless;
   let provider;
   let intervalCallback;
   let intervalMs;
@@ -32,8 +34,8 @@ function loadPlugin({ paused = false } = {}) {
         this.status = status;
       }
     },
-    registerProtocolProvider: (protocol, value) => {
-      assert.equal(protocol, 'vless');
+    registerProtocolProvider: (name, value) => {
+      assert.equal(name, protocol);
       provider = value;
     },
     registerNodeTeardown: () => {},
@@ -83,6 +85,9 @@ case "$cmd" in
     echo 'Docker version mock'
     ;;
   info|pull)
+    ;;
+  exec)
+    [ "$*" = "amnezia-awg awg show awg0" ] && [ -f "$(container_dir amnezia-awg)/state" ]
     ;;
   ps)
     ls -1 "$CONTAINERS" 2>/dev/null || true
@@ -195,9 +200,12 @@ if [ "\${1:-}" = status ]; then
       [ -n "$port" ] && printf '%s/tcp ALLOW Anywhere\n' "$port"
     done < "$PORTS"
   fi
+  if [ -f "$ROOT/ufw-tail" ]; then exec cat "$ROOT/ufw-tail"; fi
   exit 0
 fi
 if [ "\${1:-}" = allow ]; then
+  printf '%s\n' "$2" >> "$ROOT/ufw-allow"
+  case "$2" in */udp) exit 0 ;; esac
   port=\${2%/tcp}
   if ! grep -Fxq "$port" "$PORTS" 2>/dev/null; then
     printf '%s\n' "$port" >> "$PORTS"
@@ -255,11 +263,17 @@ function deployFixture(t) {
   const xrayDir = path.join(root, 'xray');
   fs.mkdirSync(bin);
   fs.mkdirSync(xrayDir);
+  // Only test doubles and local file utilities are visible to the scripts.
+  for (const cmd of ['awk', 'base64', 'cat', 'chmod', 'cp', 'grep', 'head', 'ls', 'mkdir', 'mv', 'rm', 'rmdir', 'sed']) {
+    fs.symlinkSync('/usr/bin/' + cmd, path.join(bin, cmd));
+  }
+  writeExecutable(path.join(bin, 'uname'), '#!/bin/sh\necho x86_64\n');
   writeExecutable(path.join(bin, 'docker'), DOCKER_MOCK);
   writeExecutable(path.join(bin, 'ufw'), UFW_MOCK);
   writeExecutable(path.join(bin, 'ss'), SS_MOCK);
   writeExecutable(path.join(bin, 'sleep'), '#!/bin/sh\nexit 0\n');
   writeExecutable(path.join(bin, 'apt-get'), '#!/bin/sh\nexit 0\n');
+  writeExecutable(path.join(bin, 'sysctl'), '#!/bin/sh\nexit 0\n');
   fs.writeFileSync(path.join(root, 'ufw-ports'), '8443\n');
   fs.writeFileSync(path.join(xrayDir, 'config.json'), '{"old":true}\n', { mode: 0o600 });
   fs.writeFileSync(path.join(xrayDir, 'dementia.env'), 'VLESS_PORT=8443\nXRAY_IMAGE=old-image\n', { mode: 0o600 });
@@ -269,11 +283,10 @@ function deployFixture(t) {
   return { root, bin, xrayDir };
 }
 
-function runDeploy(fixture, { replacementRunning, validateExit = 0 }) {
+function runDeploy(fixture, { replacementRunning, validateExit = 0, cdnPort = '' }) {
   const { provider } = loadPlugin();
   const env = {
-    ...process.env,
-    PATH: `${fixture.bin}:${process.env.PATH}`,
+    PATH: fixture.bin,
     MOCK_ROOT: fixture.root,
     MOCK_RUN_RUNNING: replacementRunning ? '1' : '0',
     MOCK_VALIDATE_EXIT: String(validateExit),
@@ -282,15 +295,20 @@ function runDeploy(fixture, { replacementRunning, validateExit = 0 }) {
     XRAY_IMAGE: 'mock-image',
     XRAY_CONF_B64: Buffer.from('{"new":true}\n').toString('base64'),
     VLESS_PORT: '9443',
-    XRAY_CDN_PORT: '',
+    XRAY_CDN_PORT: cdnPort,
     PANEL_IP: '',
   };
-  return spawnSync('bash', ['-s'], {
-    input: executableScript(provider.getDeployScript()),
+  const result = spawnSync('/bin/bash', ['-s'], {
+    // Keep the Bash fallback local even if the mock ss reports no listener.
+    input: executableScript(provider.getDeployScript()).replaceAll('/dev/tcp/', '${MOCK_ROOT}/dev/tcp/'),
     env,
     encoding: 'utf8',
-    timeout: 15000,
+    timeout: 60_000,
   });
+  // A killed process must never satisfy a negative deployment assertion.
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  return result;
 }
 
 test('VLESS deploy script is valid bash', () => {
@@ -364,6 +382,42 @@ test('successful VLESS redeploy removes the backup only after the replacement is
   const containerNames = fs.readdirSync(path.join(fixture.root, 'containers')).sort();
   assert.deepEqual(containerNames, ['dementia-xray']);
   assert.deepEqual(fs.readdirSync(fixture.xrayDir).filter((name) => name.includes('.rollback-')), []);
+});
+
+// A producer writes the header and matching rules first, then more than a pipe can buffer.
+// An early grep exit must not make an active UFW look inactive under Bash pipefail.
+function longUfwStatus(t) {
+  const fixture = deployFixture(t);
+  fs.writeFileSync(path.join(fixture.root, 'ufw-allow'), '');
+  fs.writeFileSync(path.join(fixture.root, 'ufw-tail'), '12000/udp ALLOW Anywhere\n'.repeat(100_000));
+  return fixture;
+}
+
+test('VLESS reads long UFW output and records only newly added TCP ports', (t) => {
+  const fixture = longUfwStatus(t);
+  fs.appendFileSync(path.join(fixture.root, 'ufw-ports'), '10443\n');
+  const result = runDeploy(fixture, { replacementRunning: true, cdnPort: '10443' });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(fs.readFileSync(path.join(fixture.xrayDir, 'firewall-state'), 'utf8'), 'ufw_tcp_8443=1\nufw_tcp_9443=1\n');
+  assert.equal(fs.readFileSync(path.join(fixture.root, 'ufw-allow'), 'utf8'), '9443/tcp\n');
+  assert.equal(fs.readFileSync(path.join(fixture.root, 'ufw-ports'), 'utf8'), '8443\n10443\n9443\n');
+});
+
+test('AmneziaWG reads long UFW output and requests only its UDP port', (t) => {
+  const fixture = longUfwStatus(t);
+  const script = loadPlugin({ protocol: 'awg' }).provider.getDeployScript();
+  // AWG has fixed host directories, so redirect all writes to the fixture.
+  const result = spawnSync('/bin/bash', ['-s'], {
+    input: executableScript(script).replaceAll('/etc/', '${MOCK_ROOT}/etc/').replaceAll('/opt/', '${MOCK_ROOT}/opt/'),
+    env: {
+      PATH: fixture.bin, MOCK_ROOT: fixture.root,
+      AWG_PORT: '51820', AWG_NETWORK: '10.8.0.0/24', AWG_CONF_B64: Buffer.from('[Interface]\n').toString('base64'),
+    },
+    encoding: 'utf8', timeout: 60_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(fs.readFileSync(path.join(fixture.root, 'ufw-allow'), 'utf8'), '51820/udp\n');
 });
 
 test('VLESS deploy accepts aarch64 (ARM64) and rejects unsupported architectures', (t) => {

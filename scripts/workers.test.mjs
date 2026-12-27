@@ -4,6 +4,26 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { sha256 } from './lib/artifacts.mjs';
+import { previousWorkerPins } from './lib/workers.mjs';
+
+test('extension releases retain only verified changes from one preceding ABI 1 package', () => {
+  const commit = 'a'.repeat(40);
+  const old = sha256('old');
+  const prior = { abi: 1, commit, workers: { service: old, removed: old, same: old }, previous: {} };
+  const current = { service: sha256('new'), same: old, added: old };
+  const read = (ref, path) => {
+    assert.equal(ref, commit);
+    assert.equal(path, 'plugins/service/worker.sh');
+    return Buffer.from('old');
+  };
+  assert.deepEqual(previousWorkerPins(prior, current, read), { abi: 1, commit, workers: { service: old } });
+  assert.equal(previousWorkerPins(undefined, current, read), undefined);
+  assert.equal(previousWorkerPins({ ...prior, abi: 2 }, current, read), undefined);
+  assert.equal(previousWorkerPins(prior, { same: old }, read), undefined);
+  assert.throws(() => previousWorkerPins(prior, current, () => 'different'), /previous worker/);
+  assert.throws(() => previousWorkerPins({ ...prior, commit: 'main' }, current, read));
+});
 
 const awg = {
   name: 'amnezia-awg', iface: 'awg0', confPath: '/opt/amnezia/awg/awg0.conf', tool: 'awg',

@@ -10,102 +10,71 @@ import { FederationClient } from '../../services/federation-client.service.js';
 import { ProvisionService } from '../../services/provision.service.js';
 import { SubscriptionService } from '../../services/subscription.service.js';
 
-async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
-  const queue = [...items];
-  const workers = Array.from({ length: Math.min(limit, queue.length) }, async () => {
-    while (queue.length) {
-      const item = queue.shift()!;
-      await fn(item).catch(() => {});
-    }
-  });
-  await Promise.all(workers);
-}
-
+// В расширении сохраняем сигнатуру ABI 1 для панелей со своим планировщиком.
 export function scheduleExtensionTasks(
   scheduleTimeout: (fn: () => Promise<void>, delayMs: number) => void,
   isShuttingDown: () => boolean,
 ) {
-  // Опрос нод: статистика, восстановление статуса, досинхронизация. Следующий цикл — после завершения текущего.
-  async function statsLoop() {
-    try {
-      // Пока ноды переходят к новой панели, эта не должна ни синхронизировать их, ни менять статусы
-      if (MigrationService.isBackgroundPaused() || isShuttingDown()) return;
-      const servers = db.prepare("SELECT id, name, status FROM servers WHERE status IN ('online', 'offline', 'error', 'uninstalled') AND remote_panel_id IS NULL").all() as { id: number; name: string; status: string }[];
-      await mapLimit(servers, 5, async (s) => {
-        if (isShuttingDown() || MigrationService.isBackgroundPaused()) return;
-        await ProvisionService.fetchServerStats(s.id);
-        LiveService.notify('servers');
-      });
-      if (isShuttingDown() || MigrationService.isBackgroundPaused()) return;
-      // Мосты: правила из БД применены и на месте
-      await BridgeService.checkAll();
-      if (isShuttingDown() || MigrationService.isBackgroundPaused()) return;
-      // Запасные порты нод: правила из БД применены и ведут на нынешний адрес контейнера
-      await ExtraPortsService.checkAll();
-      LiveService.notify(['servers', 'bridges', 'subscribers']);
-    } catch (err) {
-      console.error('[STATS] Ошибка фонового опроса:', err);
-    } finally {
-      scheduleTimeout(statsLoop, 30000);
-    }
+  const paused = () => isShuttingDown() || MigrationService.isBackgroundPaused();
+  function loop(first: number, delay: number, label: string, work: () => Promise<void>) {
+    const tick = async () => {
+      try {
+        if (!paused()) await work();
+      } catch (err) {
+        console.error(label, err);
+      } finally {
+        if (!isShuttingDown()) scheduleTimeout(tick, delay);
+      }
+    };
+    scheduleTimeout(tick, first);
   }
-  scheduleTimeout(statsLoop, 5000);
 
-  // Медленные SSH-ответы не должны откладывать применение сроков и лимитов.
-  async function suspensionLoop() {
-    try {
-      if (isShuttingDown() || MigrationService.isBackgroundPaused()) return;
-      const subscribersChanged = SubscriptionService.refreshSuspension();
-      const partnersChanged = PartnerService.refreshSuspension();
-      if (subscribersChanged || partnersChanged) LiveService.notify(['subscribers', 'servers']);
-    } finally {
-      scheduleTimeout(suspensionLoop, 30_000);
-    }
-  }
-  scheduleTimeout(suspensionLoop, 5000);
+  loop(5_000, 30_000, '[STATS] Ошибка фонового опроса:', async () => {
+    const servers = db.prepare(`
+      SELECT id FROM servers
+      WHERE status IN ('online', 'offline', 'error', 'uninstalled') AND remote_panel_id IS NULL
+    `).all() as { id: number }[];
+    // Каждый воркер берёт следующий id до первого await. Больше пяти опросов не запускается.
+    let index = 0;
+    const poll = async () => {
+      while (index < servers.length && !paused()) {
+        const { id } = servers[index++];
+        try {
+          await ProvisionService.fetchServerStats(id);
+          LiveService.notify('servers');
+        } catch {
+          // Недоступная нода не должна задерживать опрос остальных.
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(5, servers.length) }, poll));
+    if (paused()) return;
+    await BridgeService.checkAll();
+    if (paused()) return;
+    await ExtraPortsService.checkAll();
+    LiveService.notify(['servers', 'bridges', 'subscribers']);
+  });
 
-  // Синхронизация нод и клиентов на панелях партнёров
-  async function federationLoop() {
-    try {
-      if (MigrationService.isBackgroundPaused() || isShuttingDown()) return;
-      await FederationClient.syncAll();
-      LiveService.notify(['servers', 'clients']);
-    } catch (err) {
-      console.error('[FEDERATION] Ошибка синхронизации:', err);
-    } finally {
-      scheduleTimeout(federationLoop, 60000);
-    }
-  }
-  scheduleTimeout(federationLoop, 10000);
+  // Лимиты пересчитываются независимо от скорости SSH.
+  loop(5_000, 30_000, '[BACKGROUND]', async () => {
+    const subscribers = SubscriptionService.refreshSuspension();
+    const partners = PartnerService.refreshSuspension();
+    if (subscribers || partners) LiveService.notify(['subscribers', 'servers']);
+  });
 
-  // После проверки из стран — сквозная проверка мостов и пересчёт, кому из пользователей нужен мост
+  loop(10_000, 60_000, '[FEDERATION] Ошибка синхронизации:', async () => {
+    await FederationClient.syncAll();
+    LiveService.notify(['servers', 'clients']);
+  });
+
   ProbeService.afterRun = () => BridgeService.afterProbeRun();
+  loop(20_000, 60_000, '[PROBE] Ошибка проверки:', async () => {
+    if (ProbeService.isDue()) await ProbeService.runAll();
+    BridgeService.evaluate(false);
+    LiveService.notify(['servers', 'bridges']);
+  });
 
-  // Проверка доступности нод из выбранных стран (если включена): раз в минуту смотрим, не пора ли
-  async function probeLoop() {
-    try {
-      if (MigrationService.isBackgroundPaused() || isShuttingDown()) return;
-      if (ProbeService.isDue()) await ProbeService.runAll();
-      // Сигнал от клиентов (обрыв рукопожатий) учитывается чаще, чем идут проверки из стран
-      BridgeService.evaluate(false);
-      LiveService.notify(['servers', 'bridges']);
-    } catch (err) {
-      console.error('[PROBE] Ошибка проверки:', err);
-    } finally {
-      scheduleTimeout(probeLoop, 60000);
-    }
-  }
-  scheduleTimeout(probeLoop, 20000);
-
-  async function nodeUpdateLoop() {
-    try {
-      if (isShuttingDown()) return;
-      await NodeUpdateService.tick();
-    } catch (err) {
-      console.error('[NODE UPDATE] Ошибка обслуживания образов:', err);
-    } finally {
-      scheduleTimeout(nodeUpdateLoop, 60000);
-    }
-  }
-  scheduleTimeout(nodeUpdateLoop, 45000);
+  loop(45_000, 60_000, '[NODE UPDATE] Ошибка обслуживания образов:', async () => {
+    await NodeUpdateService.tick();
+  });
 }

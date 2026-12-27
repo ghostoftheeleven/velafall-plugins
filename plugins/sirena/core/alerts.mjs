@@ -103,6 +103,23 @@ export function createSirenaAlerts({db,store,detection,transaction,HttpError,rec
       SELECT group_concat('inc:'||alert_id,',') FROM
        (SELECT alert_id FROM plg_sirena_alert_events WHERE event_id=plg_sirena_events.id ORDER BY alert_id)
     ),'') WHERE id IN (SELECT value FROM json_each(?))`);
+  // The caller owns the case transaction. RETURNING selects only newly
+  // linked evidence, leaving existing links, notes and their sources intact.
+  const manualLinks = db.prepare(`INSERT OR IGNORE INTO plg_sirena_alert_events(alert_id,event_id,link_source,linked_at,note)
+    SELECT ?, e.id, 'manual', ?, ? FROM plg_sirena_events e WHERE e.id IN (SELECT value FROM json_each(?))
+    RETURNING event_id`);
+  function linkManual(alertId, ids, stamp, note = '') {
+    if (!ids.length) return 0;
+    const added = manualLinks.all(alertId, stamp, note, JSON.stringify(ids));
+    if (added.length) tags.run(JSON.stringify(added.map(row => row.event_id)));
+    return added.length;
+  }
+  function unlink(alertId, eventId) {
+    const { changes } = db.prepare('DELETE FROM plg_sirena_alert_events WHERE alert_id = ? AND event_id = ?')
+      .run(alertId, eventId);
+    if (changes) tags.run(JSON.stringify([eventId]));
+    return changes;
+  }
   const old=db.prepare("SELECT * FROM plg_sirena_alerts INDEXED BY idx_plg_sirena_active_fp WHERE fingerprint=? AND status NOT IN ('resolved','false_positive','dismissed') ORDER BY id DESC LIMIT 1");
   const sample=db.prepare('SELECT ts,coalesce(end_ts,ts) end_ts FROM plg_sirena_events WHERE id=?');
   const add=db.prepare(`INSERT INTO plg_sirena_alerts
@@ -246,6 +263,6 @@ export function createSirenaAlerts({db,store,detection,transaction,HttpError,rec
     if(result.truncated&&!pending)store.set('last_incomplete',diagnostic);
     return created;
   }
-  return {emit,detect,rules,remember,save,versions,retry,flush,counts,recheckStatus:recheck.status,measureBrute,
+  return {emit,linkManual,unlink,detect,rules,remember,save,versions,retry,flush,counts,recheckStatus:recheck.status,measureBrute,
     dispose(){closed=true;recheck.dispose();}};
 }

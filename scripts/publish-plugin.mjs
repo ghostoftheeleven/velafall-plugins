@@ -8,8 +8,9 @@
 //
 // Без --version повышает patch-компонент. Для docker-service плагинов без client.mjs
 // обновляются только версия и changelog.
-import crypto from 'node:crypto';
-import { execSync, execFileSync } from 'node:child_process';
+import { runtimePath, runtimeUrl } from './lib/runtime.mjs';
+import { readCommitted, sha256 } from './lib/artifacts.mjs';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,14 +22,6 @@ export function bumpPatch(version) {
   const match = version.match(/^(\d+)\.(\d+)\.(\d+)([-.][a-zA-Z0-9.]+)?$/);
   if (!match) throw new Error(`Некорректная версия ${version}`);
   return `${Number(match[1])}.${Number(match[2])}.${Number(match[3]) + 1}`;
-}
-
-function sha256File(file) {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-}
-
-function git(args) {
-  return execSync(`git ${args}`, { cwd: repoRoot, encoding: 'utf8' }).trim();
 }
 
 /** Применяет публикацию к данным каталога: новая версия, changelog, бандлы по pinCommit. */
@@ -43,11 +36,10 @@ export function applyPublish(catalog, pluginId, { version, date, changes, pinCom
   if (!Array.isArray(plugin.changelog)) plugin.changelog = [];
   plugin.changelog.unshift({ version, date, changes });
   if (hashes) {
-    const base = `https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/${pinCommit}/plugins/${pluginId}`;
     plugin.runtime ??= {};
     for (const kind of ['server','client']) {
       if (!hashes[kind]) continue;
-      plugin.runtime[kind + '_url'] = base + '/' + kind + '.mjs';
+      plugin.runtime[kind + '_url'] = runtimeUrl(pluginId, kind, pinCommit);
       plugin.runtime[kind + '_sha256'] = hashes[kind];
     }
   }
@@ -88,7 +80,7 @@ function main() {
   }
   version = version || bumpPatch(plugin.version);
 
-  const head = git('rev-parse HEAD');
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
   if (!/^[0-9a-f]{40}$/.test(head)) {
     console.error('Не удалось определить HEAD-коммит');
     process.exit(1);
@@ -101,13 +93,12 @@ function main() {
     for (const kind of ['server', 'client']) {
       if (kind === 'server' && plugin.kind === 'docker-service') continue;
       if (kind === 'client' && !dockerClient && !plugin.runtime?.client_url) continue;
-      const file = 'plugins/' + pluginId + '/' + kind + '.mjs';
-      const committed = execFileSync('git', ['show', 'HEAD:' + file], { cwd: repoRoot });
-      const worktree = sha256File(path.join(repoRoot, file));
-      if (crypto.createHash('sha256').update(committed).digest('hex') !== worktree) {
+      const file = runtimePath(pluginId, kind);
+      const committed = readCommitted(head, file, repoRoot);
+      if (!committed.equals(fs.readFileSync(path.join(repoRoot, file)))) {
         throw new Error(file + ' отличается от HEAD — сначала закоммитьте изменения плагина');
       }
-      hashes[kind] = worktree;
+      hashes[kind] = sha256(committed);
     }
   }
   applyPublish(catalog, pluginId, { version, date, changes, pinCommit: head, hashes });

@@ -7,6 +7,7 @@ import {gunzipSync,gzipSync} from 'node:zlib';
 import {createHash} from 'node:crypto';
 import {createSirenaPackage} from '../plugins/sirena/server.mjs';
 import {fixture,login,ssh,stamp,protectedFixture} from './sirena-studio-fixture.mjs';
+import {timedDetection} from './sirena-test-clock.mjs';
 
 const day=86400000;
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
@@ -439,8 +440,10 @@ test('устойчивый механизм уведомлений различ�
 test('срок по категории, морозильный архив, границы часовых поясов, replay из архива, защита активного дела',async t=>{
   const {db,api,sync,poll}=fixture(t,{file:true});
   const old=stamp(-3*day);
-  await sync(1,[ssh(1,{ts:old,count:10}),ssh(2,{ts:old,category:'web',event_type:'web_access'}),
-    ssh(3,{ts:old,event_type:'ssh_login',src_ip:'192.0.2.2'}),ssh(4,{ts:old,category:'auth',event_type:'sudo'})]);
+  const intake=await timedDetection(()=>sync(1,[ssh(1,{ts:old,count:10}),ssh(2,{ts:old,category:'web',event_type:'web_access'}),
+    ssh(3,{ts:old,event_type:'ssh_login',src_ip:'192.0.2.2'}),ssh(4,{ts:old,category:'auth',event_type:'sudo'})]));
+  assert.equal(intake.alerts_created,1);
+  assert.equal((await api('get /sources')).recheck.pending,0);
   await api('put /sources/policy',{max_gb:0.1,archive_gb:0.1,archive_days:31,category_days:{web:1,ssh:1}});
   await poll();
   const status=await api('get /sources');
@@ -596,4 +599,68 @@ test('пакет с 305 событиями содержит полную ист�
   assert.equal(packages.unpack(fs.readFileSync(path.join(dir,'result.sirena'))).events.length,2);
   await api('post /alerts/:id/related',{alert_id:two.alert.id,unlink:true},{id});
   assert.equal((await api('get /alerts/:id',{},{id:two.alert.id})).related_alerts.length,0);
+});
+
+test('пакетная привязка учитывает только новые события, сохраняет источник и атомарно обновляет метки', async t => {
+  const { db, api, restart } = fixture(t);
+  const event = db.prepare(`INSERT INTO plg_sirena_events(id,server_id,ts,category,event_type,severity,title)
+    VALUES(?,1,?,'web','web_access','info','Загрузка')`);
+  for (let id = 1; id <= 102; id++) event.run(id, stamp());
+  const create = (title, event_ids) => api('post /alerts', { title, server_id: 1, event_ids });
+  const a = (await create('Первое дело', [1, '1', 2, 0, 'bad'])).alert.id;
+  const b = (await create('Второе дело', [2])).alert.id;
+  const tags = id => db.prepare('SELECT incident_tags FROM plg_sirena_events WHERE id=?').get(id).incident_tags;
+  const link = (event_ids, role = 'operator') =>
+    api('post /alerts/:id/events', { event_ids, note: 'Проверено' }, { id: a }, role);
+  const unlink = eventId => api('delete /alerts/:id/events/:eventId', {}, { id: a, eventId }, 'operator');
+
+  assert.equal(tags(2), `inc:${a},inc:${b}`);
+  await assert.rejects(link([3], 'guest'), { status: 403 });
+  assert.equal((await link([1, 2, 3, 3, 1000])).linked, 1);
+  assert.equal((await link([3, 2])).linked, 0);
+  assert.equal(tags(3), `inc:${a}`);
+  const links = db.prepare('SELECT event_id,link_source,note FROM plg_sirena_alert_events WHERE alert_id=? ORDER BY event_id');
+  assert.deepEqual(links.all(a).map(row => Object.values(row)), [
+    [1, 'manual', ''], [2, 'manual', ''], [3, 'manual', 'Проверено'],
+  ]);
+
+  db.exec("CREATE TRIGGER reject_tags BEFORE UPDATE OF incident_tags ON plg_sirena_events BEGIN SELECT RAISE(ABORT,'no tags'); END");
+  await assert.rejects(link([4, 5]), /no tags/);
+  await assert.rejects(unlink(2), /no tags/);
+  db.exec('DROP TRIGGER reject_tags');
+  assert.deepEqual(links.all(a).map(row => row.event_id), [1, 2, 3]);
+  await unlink(2);
+  await assert.rejects(unlink(2), { status: 404 });
+  assert.equal(tags(2), `inc:${b}`);
+  const selected = Array.from({ length: 102 }, (_, i) => i + 1);
+  assert.equal((await link(selected)).linked, 98);
+  assert.equal(links.all(a).length, 100);
+  assert.equal(tags(101), '');
+  restart();
+  assert.equal(tags(2), `inc:${a},inc:${b}`);
+  assert.equal(tags(101), '');
+});
+
+test('повторная миграция старой схемы сохраняет данные и не дублирует историю', t => {
+  const { db, restart } = fixture(t, { seed(db) {
+    db.exec(`
+      CREATE TABLE plg_sirena_blocks (
+        id INTEGER PRIMARY KEY, server_id INTEGER NOT NULL, ip TEXT NOT NULL, reason TEXT NOT NULL,
+        backend TEXT NOT NULL, expires_at TEXT, created_at TEXT NOT NULL, created_by TEXT NOT NULL,
+        active INTEGER NOT NULL, UNIQUE(server_id, ip)
+      );
+      INSERT INTO plg_sirena_blocks VALUES(1,1,'192.0.2.3','Пример','iptables',NULL,'2026-01-02T03:04:05Z','operator',1);
+      CREATE TABLE plg_sirena_alert_events(alert_id INTEGER NOT NULL,event_id INTEGER NOT NULL,
+        link_source TEXT NOT NULL DEFAULT 'auto',PRIMARY KEY(alert_id,event_id));
+      INSERT INTO plg_sirena_alert_events VALUES(5,7,'manual');
+    `);
+  } });
+  for (let i = 0; i < 2; i++) {
+    assert.equal(db.prepare('SELECT count(*) n FROM plg_sirena_block_history').get().n, 1);
+    assert.deepEqual({ ...db.prepare('SELECT active,country,reason FROM plg_sirena_blocks').get() },
+      { active: 1, country: null, reason: 'Пример' });
+    assert.deepEqual({ ...db.prepare('SELECT link_source,linked_at,note FROM plg_sirena_alert_events').get() },
+      { link_source: 'manual', linked_at: '', note: '' });
+    restart();
+  }
 });
