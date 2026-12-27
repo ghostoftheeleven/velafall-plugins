@@ -1,7 +1,7 @@
 # Midnight Protocol 2.0 — собственный образ.
 # ВАЖНО: старые версии Dementia Panel монтируют /app/app.py поверх контейнера,
 # поэтому весь код живёт в /srv/midnight и никогда не использует /app.
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 # libzbar0 — декодирование QR-кодов (quishing) во вложениях писем
 RUN apt-get update \
