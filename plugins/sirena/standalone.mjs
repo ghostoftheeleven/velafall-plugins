@@ -1567,7 +1567,7 @@ export function createSirenaPackage({ createHash, gzipSync, gunzipSync }) {
     if (!obj(payload.alert)||!Array.isArray(payload.events)) throw new Error('В деле отсутствуют данные');
     const data=redact ? mask(payload) : payload;
     const manifest={format:'sirena',version:1,created_at:new Date().toISOString(),redacted:redact,events:data.events.length,
-      complete:data.evidence?.complete!==false,alert_id:data.alert.id,checksum:'sha256',plugin_version:'2.0.0'};
+      complete:data.evidence?.complete!==false,alert_id:data.alert.id,checksum:'sha256',plugin_version:'2.1.1'};
     const json=JSON.stringify({...data,manifest});
     if (Buffer.byteLength(json)>24*1024**2) throw new Error('Дело превышает 24 МиБ. Выгрузка прервана, частичная копия не создана.');
     const compressed=gzipSync(json,{level:3});

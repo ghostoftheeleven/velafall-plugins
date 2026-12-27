@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as flush } from 'node:timers/promises';
 import { mount } from '../plugins/sirena/client.mjs';
+import { fixture as runtime } from './sirena-studio-fixture.mjs';
 
 function fixture() {
   const calls = [];
@@ -118,7 +119,7 @@ async function setup(t,section,role='admin',options={}) {
   const controls = new Map([['[data-query-hints]',hints]]);
   root.querySelector = selector => controls.get(selector) || null;
   options.prepare?.(mock);
-  destroy = mount(root,{pluginId:'sirena',version:'2.1.0',section,role,apiFetch:mock.apiFetch,
+  destroy = mount(root,{pluginId:'sirena',version:'2.1.1',section,role,apiFetch:mock.apiFetch,
     toast:(message,type)=>notices.push({message,type}),confirm:async()=>true,...options.ctx});
   async function send(name,dataset,props={},event={}) {
     const target = Object.assign(new Element(),{dataset},props);
@@ -655,14 +656,38 @@ test('Оператор не запускает административную 
   assert.equal(op.calls.filter(c=>c.path.startsWith('/analytics')).length,0);
 });
 
-test('Инфраструктура объединяет источники, ноды и порты с сохранением адресов разделов',async t=>{
+test('Все вкладки инфраструктуры зарегистрированы в меню SDK и доступны по своему адресу',async t=>{
+  const {menu,api}=runtime(t);
   const visited=[];
   const ui=await setup(t,'sources','admin',{ctx:{onNavigateSection:next=>visited.push(next)}});
   assert.match(ui.html(),/aria-label="Инфраструктура"/);
   assert.match(ui.html(),/data-nav="sources" aria-current="page"/);
-  assert.match(ui.html(),/data-nav="ports"/);
-  assert.match(ui.html(),/data-nav="nodes"/);
+  const tabs=[...ui.html().matchAll(/data-nav="([^"]+)"/g)].map(m=>m[1]);
+  // The host accepts at most twelve menu entries, including nested routes.
+  const routes=new Map(menu.slice(0,12).map(m=>[m.id,m]));
+  for(const id of ['sources','nodes','ports','fail2ban']){
+    assert.ok(tabs.includes(id),id);
+    assert.equal(routes.get(id)?.guestAllowed,false,'Маршрут администратора '+id);
+  }
+  for(const id of tabs)assert.ok(routes.has(id),id);
+  for(const role of ['operator','guest'])await assert.rejects(api('get /fail2ban',{},{},role),{status:403});
   assert.equal(ui.callsTo('/ports').length,0);
   await ui.click({nav:'nodes'});
   assert.deepEqual(visited,['nodes']);
+});
+
+test('Ссылка из инцидентов открывает зарегистрированный маршрут Fail2ban',async t=>{
+  const visited=[];
+  const ui=await setup(t,'alerts','admin',{ctx:{onNavigateSection:next=>visited.push(next)},
+    prepare:fx=>{fx.routes['/alerts'].fail2ban_summary={inactive:1,nodes:1};}});
+  assert.match(ui.html(),/data-nav="fail2ban"/);
+  await ui.click({nav:'fail2ban'});
+  assert.deepEqual(visited,['fail2ban']);
+});
+
+test('Прямая ссылка монтирует Fail2ban без запроса сводки и команд на нодах',async t=>{
+  const next=await setup(t,'fail2ban');
+  assert.match(next.html(),/data-nav="fail2ban" aria-current="page"/);
+  assert.match(next.html(),/Fail2ban на нодах/);
+  assert.deepEqual(next.calls.map(c=>[c.method,c.path]),[['GET','/fail2ban']]);
 });
