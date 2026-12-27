@@ -2,7 +2,7 @@
 # (проверено на дату сборки, PyPI upload time).
 fastapi==0.165.0
 uvicorn[standard]==0.55.0
-python-multipart==0.0.34
+python-multipart==0.0.37
 dnspython==2.9.2
 httpx==0.29.0
 extract-msg==0.58.3
