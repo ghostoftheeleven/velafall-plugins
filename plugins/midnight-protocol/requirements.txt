@@ -9,4 +9,4 @@ extract-msg==0.58.3
 cryptography==50.0.2
 Pillow==13.0.0
 pyzbar==0.1.9
-pypdf==7.2.0
+pypdf==7.4.2
