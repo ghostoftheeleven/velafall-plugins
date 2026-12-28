@@ -681,9 +681,16 @@
       "description": "Развёртывает официальный Stalwart Mail Server на выбранной ноде по SSH (порты 25, 143, 465, 587, 993, 4190 и веб-админка) с опциональной лёгкой веб-почтой SnappyMail.\n\nПоддерживает автоматическое zstd-сжатие и дедупликацию писем/вложений, подключение внешнего S3-хранилища (Cloudflare R2, Backblaze B2, MinIO, Yandex S3), генерацию и проверку DNS-записей (A/MX/SPF/DMARC/PTR), проверку исходящего порта 25 у хостера и безопасное хранение начального пароля администратора в зашифрованном виде.",
       "author": "Velafall Team",
       "category": "service",
-      "version": "1.7.1",
+      "version": "1.7.2",
       "kind": "runtime",
       "changelog": [
+        {
+          "version": "1.7.2",
+          "date": "2026-12-28",
+          "changes": [
+            "Обновлён digest закреплённых Docker-образов (stalwartlabs/stalwart:v1, djmaze/snappymail:v3.3.1): реестр отдаёт новое содержимое — проверено еженедельной автоматикой."
+          ]
+        },
         {
           "version": "1.7.1",
           "date": "2026-12-27",
@@ -848,9 +855,9 @@
         }
       ],
       "runtime": {
-        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/stalwart-mail/server.mjs",
-        "server_sha256": "da5e68f780f4317e54533bcb43121a3678727c401fbb855d2603f81f046f1089",
-        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/6d790af204210b0977d784e1656f1e8aa628afd5/plugins/stalwart-mail/client.mjs",
+        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/3c8e78467d2fdb348dd133abe3b844e31268712e/plugins/stalwart-mail/server.mjs",
+        "server_sha256": "9f8cfbcb9495699e37db4f2b738aa35b1e9f2520f7c8b1819949d4549012e8ed",
+        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/3c8e78467d2fdb348dd133abe3b844e31268712e/plugins/stalwart-mail/client.mjs",
         "client_sha256": "66fa2cfcf5f8c4b53398848559dbe2fb120165f8a147a1088bb48d28709b2159"
       },
       "sdk_version": 5,
