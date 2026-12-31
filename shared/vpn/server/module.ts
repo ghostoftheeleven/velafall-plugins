@@ -1,5 +1,6 @@
 // Compiled in the Plugins repository. No application source is imported by the host build.
 import { Router } from 'express';
+import { apiPaths, gauges, settings, traffic } from './settings.js';
 import type { PanelFeatures } from '../../features/index.js';
 import { assertExtensionRemovable, compatibilityHelpers, extensionPorts } from './compatibility.js';
 import { vpnServerRoutes, syncSelectedServers } from './routes/servers.js';
@@ -43,9 +44,10 @@ export function create(enabled: (id: string) => boolean = () => true): Partial<P
     if (req.path === '/' && req.method === 'POST') requireProtocol(req.body?.protocol);
     if (req.method === 'PUT' && req.body?.protocol !== undefined) requireProtocol(req.body.protocol);
     const id = /^\/(\d+)(?:\/|$)/.exec(req.path)?.[1];
-    if (id && !db.prepare('SELECT 1 FROM vpn_profiles WHERE server_id=?').get(Number(id))) {
-      // Common host routes must continue to work for machines without a profile.
-      return next('router');
+    if (id) {
+      // Common host routes must continue to work for machines without an active provider.
+      const node = db.prepare('SELECT protocol FROM vpn_nodes WHERE id=?').get(Number(id));
+      if (!node || !available(node.protocol)) return next('router');
     }
     next();
   });
@@ -54,6 +56,7 @@ export function create(enabled: (id: string) => boolean = () => true): Partial<P
   servers.use(vpnServerRoutes);
 
   return {
+  apiPaths, gauges, settings, traffic,
   supports: available,
   handlesCreation: requestsProfile,
   handlesUpdate: requestsProfile,
@@ -67,6 +70,11 @@ export function create(enabled: (id: string) => boolean = () => true): Partial<P
     protectedApi.use('/probes', probesRouter);
     protectedApi.use('/bridges', bridgesRouter);
     protectedApi.use('/node-updates', nodeUpdatesRouter);
+    protectedApi.use('/servers/:serverId/clients', (req,_res,next) => {
+      const row = db.prepare('SELECT protocol FROM vpn_nodes WHERE id=?').get(Number(req.params.serverId));
+      if (row && !available(row.protocol)) throw new HttpError(409, 'Сначала установите плагин выбранного протокола');
+      next();
+    });
     protectedApi.use('/', clientsRouter);
   },
   serverRoutes: servers,

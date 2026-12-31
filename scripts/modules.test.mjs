@@ -11,6 +11,29 @@ const read = file => readFileSync(new URL('../' + file,import.meta.url));
 const json = file => JSON.parse(read(file));
 const rev = 'a'.repeat(40);
 
+test('the compiled module validates client settings, preserves existing values and supplies its API documentation', () => {
+  // No application or data directory. Route registration is inert in this ABI test.
+  const host=Object.fromEntries(server.imports.map(k=>[k,{}]));
+  const empty=()=>({use(){},get(){},post(){},put(){},patch(){},delete(){}});
+  host.express={Router:empty};
+  host['utils/http']={HttpError:class extends Error{},asyncHandler:f=>f};
+  host['middleware/rate-limit']={FailureLimiter:class {},RequestLimiter:class {}};
+  host['db/index']={getSetting:()=>null};
+  const module = server.activate(host, id => id === 'amneziawg');
+  assert.deepEqual(module.settings.read(), {client_dns:'1.1.1.1, 8.8.8.8',client_mtu:1280});
+  assert.deepEqual(module.settings.updates({public_url:'unrelated',client_mtu:1330}), [['client_mtu','1330']]);
+  assert.deepEqual(module.settings.updates({client_dns:' 9.9.9.9, ::1 '}), [['client_dns','9.9.9.9, ::1']]);
+  assert.throws(() => module.settings.updates({client_mtu:1501}));
+  assert.throws(() => module.settings.updates({client_dns:'host.example'}));
+  host['db/index'].getSetting = key => ({client_dns:'9.9.9.9',client_mtu:'1400'})[key];
+  assert.deepEqual(module.settings.read(), {client_dns:'9.9.9.9',client_mtu:1400});
+  const paths = module.apiPaths({operation:s=>s,jsonBody:()=>({})});
+  assert.ok(paths['/api/subscribers'].get);
+  assert.equal(paths['/api/servers'],undefined);
+  assert.equal(module.supports('vless'),false);
+  assert.equal(module.supports('awg'),true);
+});
+
 function providers() {
   const catalog = json('catalog.json');
   catalog.plugins = catalog.plugins.filter(p => ['amneziawg','vless-reality'].includes(p.id));

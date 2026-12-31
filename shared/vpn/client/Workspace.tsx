@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { ClientSettings } from './ClientSettings';
 import { NodeUpdatesCard } from '../amneziawg/NodeUpdatesCard';
 import type { PluginWorkspaceViewProps } from '../../components/PluginWorkspaceView';
 
@@ -17,6 +18,7 @@ export function Workspace({ activeSection: currentSection, children, readOnly, s
   const subscriptionMounted = subscriptionVisited || subscriptionActive;
   const subscriptionPane = subscriptionMounted ? (
     <div hidden={!subscriptionActive}>
+      <ClientSettings />
       <SubscriptionSettingsView subscribers={subscribers} publicUrl={subscriptionBase} />
     </div>
   ) : null;
