@@ -10,7 +10,7 @@
       "description": "Полная поддержка протокола AmneziaWG: развёртывание контейнеров amneziawg-go по SSH, параметры обфускации 3.x (Jc/Jmin/Jmax, S1–S4, H1–H4, I1–I5, защита заголовков), горячая синхронизация пиров, запасные UDP-порты, импорт существующих нод и ключей vpn://, автообновляемые подписки (Incy, Hiddify / sing-box, mihomo), мосты-ретрансляторы и партнёрский доступ.",
       "author": "Velafall Team",
       "category": "vpn",
-      "version": "2.8.0",
+      "version": "2.8.1",
       "kind": "runtime",
       "provides": [
         "vpn",
@@ -20,6 +20,13 @@
         "partners"
       ],
       "changelog": [
+        {
+          "version": "2.8.1",
+          "date": "2026-12-31",
+          "changes": [
+            "Настройки DNS и MTU с историей перенесены в «Оформление подписки». Метрики подписчиков и их описание в OpenAPI подключаются вместе с плагином."
+          ]
+        },
         {
           "version": "2.8.0",
           "date": "2026-12-31",
@@ -211,23 +218,23 @@
         }
       ],
       "runtime": {
-        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/9aed9a640075d506531e204c0ec0f3250da0dd39/plugins/amneziawg/server.mjs",
+        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/f54c72cb83829b5f8f70ab9c4096046ec9011f8f/plugins/amneziawg/server.mjs",
         "server_sha256": "6853b3500ca3f9e68f08d860aedf546bd9fde713ee2cfa5139da582e72925ec8",
-        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/9aed9a640075d506531e204c0ec0f3250da0dd39/plugins/amneziawg/client.mjs",
+        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/f54c72cb83829b5f8f70ab9c4096046ec9011f8f/plugins/amneziawg/client.mjs",
         "client_sha256": "abf9344a569acc34c43cce4ea5471242803e39b7c86656bd98727895c0944f4b",
         "worker": {
           "abi": 1,
-          "commit": "9aed9a640075d506531e204c0ec0f3250da0dd39",
+          "commit": "f54c72cb83829b5f8f70ab9c4096046ec9011f8f",
           "sha256": "bb55916255a9e0a3f1af334f01221ce1268c0fd33b0ddbd88af0995094187d95"
         },
         "module": {
           "id": "vpn",
-          "version": "1.0.0",
+          "version": "1.0.1",
           "abi": 1,
-          "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/9aed9a640075d506531e204c0ec0f3250da0dd39/shared/modules/vpn/server.mjs",
-          "server_sha256": "e53889e6b3ad33fed06fc598be2606c22cc404e5d02fcc410836ebfa0dc29fcf",
-          "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/9aed9a640075d506531e204c0ec0f3250da0dd39/shared/modules/vpn/client.mjs",
-          "client_sha256": "6d1ec554c5f617e51787f3606d39ad8d314ef1c588178523e56489dadda0078d"
+          "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/f54c72cb83829b5f8f70ab9c4096046ec9011f8f/shared/modules/vpn/server.mjs",
+          "server_sha256": "a6ff1b1c4e9ec67fde901130a368bd123a20320cd0dac377ea2ba8fe3746f100",
+          "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/f54c72cb83829b5f8f70ab9c4096046ec9011f8f/shared/modules/vpn/client.mjs",
+          "client_sha256": "c29a1d26186dc2ecdfcf3ec856c131e39f1abbf403dbf3fdc0a89e3c391a6f72"
         }
       },
       "sdk_version": 5,
@@ -247,7 +254,7 @@
       "description": "Развёртывание контейнеров Xray (VLESS + Reality) по SSH: подбор сайтов маскировки SNI, генерация ключей и shortId, транспорт TCP и XHTTP, опциональный вход через Cloudflare CDN, выдача в общих подписках и клиентах.",
       "author": "Velafall Team",
       "category": "vpn",
-      "version": "2.7.0",
+      "version": "2.7.1",
       "kind": "runtime",
       "provides": [
         "vpn",
@@ -257,6 +264,13 @@
         "partners"
       ],
       "changelog": [
+        {
+          "version": "2.7.1",
+          "date": "2026-12-31",
+          "changes": [
+            "Параметры клиентов и их история доступны в «Оформлении подписки». Подключены метрики подписчиков и описание их API."
+          ]
+        },
         {
           "version": "2.7.0",
           "date": "2026-12-31",
@@ -420,23 +434,23 @@
         }
       ],
       "runtime": {
-        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/9aed9a640075d506531e204c0ec0f3250da0dd39/plugins/vless-reality/server.mjs",
+        "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/f54c72cb83829b5f8f70ab9c4096046ec9011f8f/plugins/vless-reality/server.mjs",
         "server_sha256": "1a93d58195da8afd222005a1e44b89e500823f2e0ce6ee4b782e3081820df546",
-        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/9aed9a640075d506531e204c0ec0f3250da0dd39/plugins/vless-reality/client.mjs",
+        "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/f54c72cb83829b5f8f70ab9c4096046ec9011f8f/plugins/vless-reality/client.mjs",
         "client_sha256": "03e40199d9eab1c8f7991b4e030967ce4633ac9f18506c9201a902a14a709c42",
         "worker": {
           "abi": 1,
-          "commit": "9aed9a640075d506531e204c0ec0f3250da0dd39",
+          "commit": "f54c72cb83829b5f8f70ab9c4096046ec9011f8f",
           "sha256": "0cf80a66ba66f36e0938742087ed80335538b0b71b484fa5a2843b55bca9a73a"
         },
         "module": {
           "id": "vpn",
-          "version": "1.0.0",
+          "version": "1.0.1",
           "abi": 1,
-          "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/9aed9a640075d506531e204c0ec0f3250da0dd39/shared/modules/vpn/server.mjs",
-          "server_sha256": "e53889e6b3ad33fed06fc598be2606c22cc404e5d02fcc410836ebfa0dc29fcf",
-          "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/9aed9a640075d506531e204c0ec0f3250da0dd39/shared/modules/vpn/client.mjs",
-          "client_sha256": "6d1ec554c5f617e51787f3606d39ad8d314ef1c588178523e56489dadda0078d"
+          "server_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/f54c72cb83829b5f8f70ab9c4096046ec9011f8f/shared/modules/vpn/server.mjs",
+          "server_sha256": "a6ff1b1c4e9ec67fde901130a368bd123a20320cd0dac377ea2ba8fe3746f100",
+          "client_url": "https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/f54c72cb83829b5f8f70ab9c4096046ec9011f8f/shared/modules/vpn/client.mjs",
+          "client_sha256": "c29a1d26186dc2ecdfcf3ec856c131e39f1abbf403dbf3fdc0a89e3c391a6f72"
         }
       },
       "sdk_version": 5,
