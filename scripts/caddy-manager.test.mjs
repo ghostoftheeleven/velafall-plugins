@@ -72,7 +72,7 @@ function makeZip(entries) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-function fixture(t, { preCreateLegacyTable = false } = {}) {
+function fixture(t, { preCreateLegacyTable = false, getLocalEndpoints } = {}) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   // Эмулируем строгое поведение node:sqlite в Node 22.x (запрет undefined в параметрах)
@@ -136,7 +136,7 @@ function fixture(t, { preCreateLegacyTable = false } = {}) {
   };
 
   register({
-    db,
+    db, getLocalEndpoints,
     ssh,
     router,
     asyncHandler: (fn) => fn,
@@ -405,4 +405,29 @@ test('Caddy install automatically includes mail.<domain> route and cert for Stal
   const after = await api('get', '/servers');
   assert.equal(after.body.servers[0].stalwart.route_configured, true);
   assert.ok(after.body.servers[0].detected_services.some((s) => s.id === 'stalwart-admin' && s.upstream === 'https://127.0.0.1:8443'));
+});
+
+test('Caddy uses the actual published port and omits failed first installations', async t => {
+  const { db, api } = fixture(t);
+  db.exec("CREATE TABLE server_plugin_instances(server_id INTEGER, plugin_id TEXT, published_port INTEGER, config_json TEXT, status TEXT)");
+  const insert = db.prepare("INSERT INTO server_plugin_instances VALUES (1, ?, ?, '{}', ?)");
+  insert.run('privatebin', 18088, 'running');
+  insert.run('librespeed', 18089, 'running');
+  const ports = async () => (await api('get', '/servers')).body.servers[0].detected_services.map(s => s.upstream).sort();
+  assert.deepEqual(await ports(), ['http://127.0.0.1:18088', 'http://127.0.0.1:18089']);
+  db.exec("UPDATE server_plugin_instances SET published_port=NULL; UPDATE server_plugin_instances SET status='error' WHERE plugin_id='privatebin'");
+  assert.deepEqual(await ports(), ['http://127.0.0.1:8089']);
+});
+
+test('Caddy takes SDK endpoints before the legacy tables and keeps loopback addressing', async t => {
+  const { db, api } = fixture(t, { getLocalEndpoints: id => {
+    assert.equal(id, 1);
+    return { providers: ['adguard-home','privatebin'], services: [
+      {id:'privatebin',name:'PrivateBin',port:18088,scheme:'https',host:'ignored.example',source:'docker'},
+      {id:'example',name:'Web',port:12345,source:'runtime'},
+    ]};
+  }});
+  db.exec('CREATE TABLE plugin_adguard_instances(server_id INTEGER, web_port INTEGER); INSERT INTO plugin_adguard_instances VALUES (1, 9090)');
+  const reply = (await api('get','/servers')).body.servers[0].detected_services;
+  assert.deepEqual(reply.map(s=>s.upstream).sort(), ['http://127.0.0.1:12345','https://127.0.0.1:18088']);
 });

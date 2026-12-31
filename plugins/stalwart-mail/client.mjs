@@ -1103,7 +1103,7 @@ export function mount(container, ctx) {
     </div>`;
   }
 
-  let selectedServer = null;
+  let selectedServer = ctx.focusServerId ?? null;
   const pages = new Map();
 
   function renderCard(server) {

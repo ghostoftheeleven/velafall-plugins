@@ -593,7 +593,7 @@ export function mount(container, ctx) {
   const settingsDrafts = new Map();
   let overviewError = '';
   let lastFingerprint = null;
-  let selectedId = null;
+  let selectedId = ctx.focusServerId ?? null;
 
   const localServers = () => allServers(ctx).filter((server) => !isRemote(server));
 

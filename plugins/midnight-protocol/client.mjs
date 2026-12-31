@@ -1242,7 +1242,7 @@ export function mount(container, ctx) {
   container.appendChild(root);
 
   const destroyVt = createVirusTotalCard(vtSlot, ctx);
-  let selected = '';
+  let selected = String(ctx.focusServerId ?? '');
   let previousOptions = null;
 
   // Keep the draft and disclosure state of servers already visited. Avoid an SSH

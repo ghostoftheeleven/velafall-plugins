@@ -1,0 +1,65 @@
+{
+  "abi": 1,
+  "profiles": {
+    "amneziawg": {
+      "group": "vpn",
+      "installer": "protocol",
+      "input": "address",
+      "protocol": "awg"
+    },
+    "vless-reality": {
+      "group": "vpn",
+      "installer": "protocol",
+      "input": "address",
+      "protocol": "vless"
+    },
+    "rustdesk": {
+      "group": "services",
+      "installer": "runtime",
+      "input": "address",
+      "minimum": "2.2.4"
+    },
+    "adguard-home": {
+      "group": "services",
+      "installer": "runtime",
+      "input": "none",
+      "minimum": "1.3.4"
+    },
+    "stalwart-mail": {
+      "group": "services",
+      "installer": "runtime",
+      "input": "domain",
+      "minimum": "1.6.8"
+    },
+    "privatebin": {
+      "group": "docker",
+      "installer": "docker",
+      "input": "none",
+      "minimum": "1.0.5"
+    },
+    "librespeed": {
+      "group": "docker",
+      "installer": "docker",
+      "input": "none",
+      "minimum": "1.0.5"
+    },
+    "midnight-protocol": {
+      "group": "monitoring",
+      "installer": "runtime",
+      "input": "none",
+      "minimum": "2.5.7"
+    },
+    "sirena": {
+      "group": "monitoring",
+      "installer": "collector",
+      "input": "none",
+      "minimum": "1.9.4"
+    },
+    "caddy-manager": {
+      "group": "caddy",
+      "installer": "runtime",
+      "input": "none",
+      "minimum": "1.3.9"
+    }
+  }
+}

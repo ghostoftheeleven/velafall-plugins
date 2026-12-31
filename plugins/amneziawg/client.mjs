@@ -79,7 +79,7 @@ function allServers(ctx) {
 }
 
 function isAwgServer(server) {
-  return (server?.protocol || 'awg') === 'awg';
+  return server?.protocol !== null && (server?.protocol || 'awg') === 'awg';
 }
 
 function endpointHost(host) {
@@ -222,7 +222,7 @@ export function mount(container, ctx) {
         });
       }
     }
-    return [...byId.values()].sort((a, b) => Number(a.id) - Number(b.id));
+    return [...byId.values()].sort((a, b) => Number(b.id === ctx.focusServerId) - Number(a.id === ctx.focusServerId) || Number(a.id) - Number(b.id));
   }
 
   function rawServerById(id) {

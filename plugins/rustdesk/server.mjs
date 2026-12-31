@@ -689,6 +689,47 @@ export function register(ctx) {
     for (const row of rows) insert.run(row.id, row.rustdesk_public_key);
   });
 
+  // SDK v6 reads the last observation without initiating a command on the node.
+  const observations = new Map();
+  const maxAge = 300;
+  function observe(serverId, status) {
+    if (!ctx.services) return;
+    if (status === null || status?.status === 'not_installed') {
+      observations.delete(serverId);
+      ctx.services.unregister?.('rustdesk', serverId);
+      return;
+    }
+    const detail = !status ? 'Ожидает проверки' : status.status === 'partial'
+      ? [status.hbbs !== 'running' && 'Сервер ID (hbbs)', status.hbbr !== 'running' && 'Ретранслятор (hbbr)']
+          .filter(Boolean).join(' и ') + ' · нет подтверждения работы'
+      : status.relay_mismatch ? 'Адрес ретранслятора изменился' : null;
+    const state = !status ? 'unknown' : status.status === 'partial' || status.relay_mismatch ? 'degraded' : status.status;
+    observations.set(serverId, { state, time: status ? Date.now() : 0 });
+    ctx.services.register({ id: 'rustdesk', name: 'RustDesk Server', serverId, status: state, detail,
+      ...(status ? { observedAt: new Date().toISOString(), staleAfterSeconds: maxAge } : {}) });
+  }
+
+  function summary() {
+    const rows = db.prepare(`SELECT i.server_id FROM plugin_rustdesk_instances i JOIN servers s ON s.id=i.server_id
+      WHERE s.remote_panel_id IS NULL`).all();
+    const counts = { total: rows.length, running: 0, degraded: 0, stopped: 0, unknown: 0 };
+    for (const { server_id } of rows) {
+      const entry = observations.get(server_id);
+      const state = entry && Date.now() - entry.time <= maxAge * 1000 ? entry.state : 'unknown';
+      counts[state]++;
+    }
+    return counts;
+  }
+  if (ctx.services) {
+    for (const row of db.prepare(`SELECT i.server_id FROM plugin_rustdesk_instances i JOIN servers s ON s.id=i.server_id
+      WHERE s.remote_panel_id IS NULL`).all()) observe(row.server_id);
+    ctx.health?.register(() => {
+      const details = summary();
+      return { status: details.stopped ? 'bad' : details.degraded || details.unknown ? 'warn' : 'ok',
+        message: 'Работают ' + details.running + ' из ' + details.total, details };
+    });
+  }
+
   function readInstance(serverId) {
     return db.prepare(`
       SELECT server_id, public_key, relay_host, encrypted_only, always_use_relay, enable_ws, updated_at
@@ -717,7 +758,7 @@ export function register(ctx) {
     return result;
   }
 
-  function writeInstance(serverId, { installed, publicKey, relayHost, settings: requestedSettings = null }) {
+  function writeInstance(serverId, { installed, publicKey, relayHost, settings: requestedSettings = null, observation }) {
     let changed = false;
     inTransaction(() => {
       const previous = readInstance(serverId);
@@ -757,6 +798,7 @@ export function register(ctx) {
         }
       }
     });
+    observe(serverId, installed ? observation ?? { status: 'running' } : null);
     return changed;
   }
 
@@ -825,6 +867,7 @@ export function register(ctx) {
   function persistStatus(serverId, parsed) {
     return writeInstance(serverId, {
       installed: parsed.status.status !== 'not_installed',
+      observation: parsed.status,
       publicKey: parsed.status.public_key,
       relayHost: parsed.configuredRelayHost,
     });
@@ -1157,6 +1200,11 @@ export function register(ctx) {
       id: 'rustdesk-servers',
       title: 'RustDesk Server',
       load: async () => {
+        if (ctx.services) {
+          const { total, running, degraded, stopped, unknown } = summary();
+          return { value: running + ' / ' + total, tone: stopped ? 'bad' : degraded || unknown ? 'warn' : total ? 'ok' : 'info',
+            detail: total ? 'Частичный сбой ' + degraded + ' · остановлено ' + stopped + ' · без проверки ' + unknown : 'не развёрнут' };
+        }
         const row = db.prepare(`
           SELECT COUNT(*) AS cnt
           FROM plugin_rustdesk_instances i

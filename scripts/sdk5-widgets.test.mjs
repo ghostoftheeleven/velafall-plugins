@@ -10,7 +10,7 @@ const VALID_TONES = new Set(['ok', 'warn', 'bad', 'info']);
 const EXPECTED_PERMISSIONS = {
   amneziawg: ['db', 'ssh', 'lifecycle', 'protocols', 'subscriptions'],
   'vless-reality': ['db', 'ssh', 'telegram', 'scheduler', 'lifecycle', 'protocols'],
-  rustdesk: ['db', 'ssh', 'lifecycle'],
+  rustdesk: ['db', 'ssh', 'lifecycle', 'services:register', 'health:register'],
   'adguard-home': ['db', 'ssh', 'settings', 'scheduler', 'lifecycle', 'tls', 'secrets'],
   'stalwart-mail': ['db', 'ssh', 'lifecycle', 'secrets', 'scheduler'],
   'midnight-protocol': ['db', 'ssh', 'scheduler', 'lifecycle', 'tls', 'secrets'],
@@ -81,6 +81,8 @@ function createScopedCtx(pluginId, permissions, db) {
     ctx.registerUninstallBlocker = () => {};
     ctx.registerNodeBadges = () => {};
   }
+  if (perms.has('services:register')) ctx.services = { register() {}, unregister() {} };
+  if (perms.has('health:register')) ctx.health = { register() {} };
   if (perms.has('tls')) {
     ctx.tls = {
       validateCloudflareToken: async () => ({ ok: true }),
@@ -108,7 +110,7 @@ function createScopedCtx(pluginId, permissions, db) {
 }
 
 for (const [pluginId, permissions] of Object.entries(EXPECTED_PERMISSIONS)) {
-  test(`SDK v5: ${pluginId} registers under minimal permissions and returns a valid dashboard widget`, async (t) => {
+  test(`SDK: ${pluginId} registers under minimal permissions and returns a valid dashboard widget`, async (t) => {
     const db = new DatabaseSync(':memory:');
     t.after(() => db.close());
     db.exec(`
@@ -157,12 +159,13 @@ for (const [pluginId, permissions] of Object.entries(EXPECTED_PERMISSIONS)) {
   });
 }
 
-test('all official runtime plugins in catalog.json declare SDK v5 and minimal permissions', () => {
+test('all official runtime plugins in catalog.json declare their supported SDK and minimal permissions', () => {
   const catalog = JSON.parse(fs.readFileSync(`${repoRoot}/catalog.json`, 'utf8'));
   const runtimePlugins = catalog.plugins.filter((p) => p.kind === 'runtime');
   assert.ok(runtimePlugins.length >= 8);
   for (const plugin of runtimePlugins) {
-    assert.equal(plugin.sdk_version, 5, `${plugin.id} must declare sdk_version: 5`);
+    assert.equal(plugin.sdk_version, plugin.id === 'rustdesk' ? 6 : 5, plugin.id + ' SDK');
+    if (plugin.id === 'rustdesk') assert.equal(plugin.min_panel_version, '0.3.66');
     assert.ok(Array.isArray(plugin.permissions), `${plugin.id} must declare permissions array`);
     if (EXPECTED_PERMISSIONS[plugin.id]) {
       assert.deepEqual(plugin.permissions, EXPECTED_PERMISSIONS[plugin.id], `${plugin.id} permissions mismatch`);

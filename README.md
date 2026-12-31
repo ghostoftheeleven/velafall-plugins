@@ -8,7 +8,7 @@
 https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/main/catalog.json
 ```
 
-Обновления `catalog.json` и плагинов подтягиваются в панели через **Каталог плагинов → Репозитории → Обновить** (и автоматически раз в 6 часов) **без обновления самой панели**. Все официальные runtime-плагины работают на **Plugin SDK v5**: объявляют минимально необходимый список `permissions`, предоставляют дашборд-виджеты для экрана серверов и закрепляют Docker-образы по SHA-256 digest.
+Обновления `catalog.json` и плагинов подтягиваются в панели через **Каталог плагинов → Репозитории → Обновить** (и автоматически раз в 6 часов) **без обновления самой панели**. Официальные runtime-плагины работают на **Plugin SDK v5 и v6** и объявляют минимально необходимый список `permissions`, предоставляют дашборд-виджеты для экрана серверов и закрепляют Docker-образы по SHA-256 digest.
 
 ---
 
@@ -21,7 +21,7 @@ https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/main/catalog
 
 ## Состав каталога
 
-### Runtime-плагины (Plugin SDK v5)
+### Runtime-плагины (Plugin SDK v5 и v6)
 
 - **AmneziaWG** (`amneziawg`) — VPN-ноды AmneziaWG 1.x / 3.x, параметры обфускации, диагностика, подписки (Incy, Hiddify / sing-box, mihomo), мосты и партнёры. Виджет: статус онлайн/офлайн нод.
 - **VLESS Reality** (`vless-reality`) — VPN-ноды Xray VLESS + Reality (TCP / XHTTP, вход через Cloudflare CDN), подбор и мониторинг здоровья SNI, безопасный откат при сбое развёртывания, поддержка **amd64 и arm64**. Виджет: статус нод и здоровья SNI.
@@ -30,7 +30,7 @@ https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/main/catalog
 - **AdGuard Home** (`adguard-home`) — сетевой DNS-блокировщик рекламы и трекеров (DoH / DoT) с автонастройкой и статистикой. Виджет: DNS-ноды и срок действия TLS.
 - **Stalwart Mail** (`stalwart-mail`) — почтовый сервер Stalwart (SMTP / IMAP / JMAP) + опциональная веб-почта SnappyMail. Виджет: почтовые ноды и веб-почта.
 - **Midnight Protocol** (`midnight-protocol`) — комплект из 9 инструментов анализа угроз в изолированном read-only контейнере (loopback + SSH-туннель по умолчанию, опциональный HTTPS через Caddy). Образ собирается CI в `ghcr.io/ghostoftheeleven/midnight-protocol`. Виджет: активные инстансы и срок TLS.
-- **RustDesk Server** (`rustdesk`) — собственный сервер удалённого рабочего стола (`hbbs` + `hbbr`) с QR-кодом быстрой настройки. Виджет: развёрнутые серверы.
+- **RustDesk Server** (`rustdesk`) — собственный сервер удалённого рабочего стола (`hbbs` + `hbbr`) с QR-кодом быстрой настройки. SDK v6 требует панель 0.3.66. Виджет показывает, сколько серверов работает. После проверки публикуется раздельное состояние, а через пять минут результат устаревает.
 
 ### Docker-сервисы (`docker-service`)
 
@@ -42,6 +42,14 @@ https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/main/catalog
 Интерфейс каждого сервиса находится в его `view.mjs`, общая работа с Docker API панели — в `shared/docker-ui/workspace.mjs`. Соберите автономные `client.mjs` через `node scripts/build-docker-clients.mjs`. Команда с `--check` проверяет воспроизводимость файлов. При публикации закрепляются URL и SHA-256 только клиентского модуля. Серверный модуль не требуется.
 
 ---
+
+## Сервисы и выбор машины
+
+В новой панели переход из списка сервисов передаёт `ctx.focusServerId`. Он определяет начальный выбор, а разрешения и состав списка проверяются как обычно. Никаких команд переход не запускает.
+
+Caddy Manager получает локальные HTTP(S)-порты из `ctx.getLocalEndpoints`. AdGuard Home, Stalwart Mail и Midnight Protocol объявляют их через `ctx.registerLocalEndpoints`. Для предыдущих модулей сохранено обнаружение по старым данным. PrivateBin и LibreSpeed используют подтверждённый порт. Для включённого домена Caddy можно открыть форму мониторинга с уже заполненным адресом.
+
+Тип установки, сборочная группа, поля и минимальные версии исполнителей перечислены в [контракте](contracts/workers.json). У панели есть закреплённый снимок. Перед выпуском сверяйте его командой `node scripts/check-workers.mjs` из соседнего репозитория Panel. [Схема для Obsidian](docs/obsidian/Plugins.md).
 
 ## Работа с карточками
 

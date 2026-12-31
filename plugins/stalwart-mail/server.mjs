@@ -2491,6 +2491,15 @@ export function register(ctx) {
     return row ? ['dementia-stalwart', ...(row.webmail_enabled ? ['dementia-stalwart-webmail'] : [])] : [];
   });
 
+  ctx.registerLocalEndpoints?.(serverId => {
+    const row = readInstance(serverId);
+    if (!row) return [];
+    const result = [{ id: 'stalwart-admin', name: row.mail_host ? 'Stalwart (' + row.mail_host + ')' : 'Stalwart Admin',
+      port: row.behind_caddy ? 8443 : row.admin_port, scheme: row.behind_caddy ? 'https' : 'http' }];
+    if (row.webmail_enabled) result.push({ id: 'stalwart-webmail', name: 'SnappyMail', port: row.webmail_port });
+    return result;
+  });
+
   if (typeof ctx.registerNodeBadges === 'function') {
     ctx.registerNodeBadges((server) => {
       const serverId = Number(server?.id);

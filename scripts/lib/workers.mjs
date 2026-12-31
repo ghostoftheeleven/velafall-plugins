@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
-import { emit, readCommitted, sha256 } from './artifacts.mjs';
+import { emit, readCommitted, readText, sha256 } from './artifacts.mjs';
 
 // The build and the extension manifest must refer to the same worker set.
-export const workers = {
-  vpn: ['amneziawg', 'vless-reality'],
-  services: ['rustdesk', 'adguard-home', 'stalwart-mail'],
-  docker: ['privatebin', 'librespeed'],
-  monitoring: ['midnight-protocol', 'sirena'],
-  caddy: ['caddy-manager'],
-};
+export const contract = JSON.parse(readText('contracts/workers.json'));
+assert.equal(contract.abi, 1);
+export const workers = {};
+for (const [id, profile] of Object.entries(contract.profiles)) {
+  assert.match(id, /^[a-z0-9][a-z0-9-]{0,63}$/);
+  assert.ok(['vpn', 'services', 'docker', 'monitoring', 'caddy'].includes(profile.group));
+  (workers[profile.group] ??= []).push(id);
+}
 
 // A fresh node must be able to serve the preceding panel release as well.
 // Keep one generation of changed files, never a chain of previous manifests.

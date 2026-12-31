@@ -98,7 +98,7 @@ export function mount(root, ctx) {
   const servers = () => (ctx.getServers?.() ?? ctx.servers ?? []).filter(s => !s.remote_panel_id && Number.isSafeInteger(s.id));
   const path = id => '/api/servers/' + id + '/plugins';
   const items = new Map(), errors = new Map(), drafts = new Map(), logs = new Map();
-  let selected, busy, disposed = false, loading = true, generation = 0;
+  let selected = ctx.focusServerId, busy, disposed = false, loading = true, generation = 0;
   let managing = null;
   let previousServers;
   const fingerprint = () => JSON.stringify(servers().map(s => [s.id,s.name,s.host]));

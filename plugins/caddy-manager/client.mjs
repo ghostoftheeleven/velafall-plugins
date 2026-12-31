@@ -170,7 +170,7 @@ function createCaddyView(container, ctx, { fixedServerId = null, compact = false
   let overviewError = '';
   let tlsInfo = { dns01_available: true };
   let selectedInstallId = null;
-  let activeNode = null;
+  let activeNode = ctx.focusServerId ?? null;
   const searches = new Map();
   let lastFingerprint = null;
   const statuses = new Map();
@@ -413,6 +413,7 @@ function createCaddyView(container, ctx, { fixedServerId = null, compact = false
             ${icon('upload', 'h-3.5 w-3.5')} ${hasSiteFiles ? 'Обновить ZIP' : 'Загрузить ZIP'}
           </button>
           <input type="file" accept=".zip,application/zip" data-route-upload-input="${Number(route.id)}" data-server="${Number(row.id)}" class="hidden" />` : ''}
+          ${enabled && typeof ctx.onMonitorSite === 'function' && !ctx.readOnly && !route.domain.includes('*') ? `<button type="button" class="min-h-10 rounded-lg btn-press border border-line px-3 text-xs" data-monitor-site="${Number(route.id)}" data-server="${Number(row.id)}">Проверять доступность</button>` : ''}
           <label class="inline-flex min-h-10 items-center gap-1.5 text-xs text-muted" title="Включить или выключить маршрут">
             <input type="checkbox" data-route-toggle="${Number(route.id)}" data-server="${Number(row.id)}" ${enabled ? 'checked' : ''} ${disabled ? 'disabled' : ''} class="h-4 w-4 rounded border-line text-brand disabled:opacity-50" />
             ${enabled ? 'Включён' : 'Отключён'}
@@ -719,6 +720,13 @@ function createCaddyView(container, ctx, { fixedServerId = null, compact = false
       button.addEventListener('click', () => {
         const row = rowById(Number(button.getAttribute('data-route-add')));
         if (row) void addRoute(row);
+      });
+    });
+    container.querySelectorAll('[data-monitor-site]').forEach(button => {
+      button.addEventListener('click', () => {
+        const row = rowById(Number(button.getAttribute('data-server')));
+        const route = row?.routes?.find(item => Number(item.id) === Number(button.getAttribute('data-monitor-site')));
+        if (route?.enabled && !ctx.readOnly) ctx.onMonitorSite?.(row.id, route.domain, row.https_port);
       });
     });
     container.querySelectorAll('[data-route-toggle]').forEach((input) => {

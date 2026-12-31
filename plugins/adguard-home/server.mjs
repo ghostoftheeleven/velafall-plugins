@@ -2331,6 +2331,11 @@ export function register(ctx) {
     return row ? [AGH_CONTAINER] : [];
   });
 
+  ctx.registerLocalEndpoints?.(serverId => {
+    const row = readInstance(serverId);
+    return row ? [{ id: 'adguard-home', name: 'AdGuard Home', port: row.web_port }] : [];
+  });
+
   if (typeof ctx.registerNodeBadges === 'function') {
     ctx.registerNodeBadges((server) => {
       const serverId = Number(server?.id);

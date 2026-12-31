@@ -8,14 +8,14 @@ test('клиентские бандлы Docker соответствуют исх
   execFileSync(process.execPath,[fileURLToPath(new URL('./build-docker-clients.mjs',import.meta.url)),'--check']);
 });
 
-async function fixture(t,id,readOnly=false) {
+async function fixture(t,id,readOnly=false,focusServerId) {
   const {mount}=await import('../plugins/'+id+'/client.mjs');
   const handlers={}, requests=[];
   const servers=[{id:1,name:'<Узел>',host:'2001:db8::1'}, {id:2,name:'Запасной',host:'edge.test'},
     {id:3,name:'Партнёр',host:'remote.test',remote_panel_id:7}];
   const root={innerHTML:'',addEventListener(key,fn){handlers[key]=fn},removeEventListener(key){delete handlers[key]},
     querySelectorAll:()=>[], querySelector:sel=>sel==='[data-rustdesk-picker]'?{addEventListener(key,fn){handlers[key]=fn},focus(){}}:null};
-  const dispose=mount(root,{pluginId:id,servers,readOnly,confirm:async()=>true,async apiFetch(url,options){
+  const dispose=mount(root,{pluginId:id,servers,readOnly,focusServerId,confirm:async()=>true,async apiFetch(url,options){
     requests.push([url,options]);
     if (id==='rustdesk') return {servers:servers.map(s=>({...s,public_key:'public-key-'+s.id,installed:true}))};
     if (url.includes('/logs')) return {logs:'<script>test</script>'};
@@ -70,4 +70,11 @@ test('RustDesk показывает данные одной ноды и разд
   handlers.change({currentTarget:{value:'2'}});
   assert.match(root.innerHTML,/public-key-2/);
   assert.doesNotMatch(root.innerHTML,/public-key-1/);
+});
+
+test('RustDesk открывается на заданном сервере без запуска операций', async t=>{
+  const {root,requests}=await fixture(t,'rustdesk',false,2);
+  assert.match(root.innerHTML,/public-key-2/);
+  assert.doesNotMatch(root.innerHTML,/public-key-1/);
+  assert.ok(requests.every(([,opts])=>!opts?.method||opts.method==='GET'));
 });

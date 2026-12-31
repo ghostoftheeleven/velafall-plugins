@@ -168,7 +168,7 @@ export function mount(container, ctx) {
         remote_panel_id: server.remote_panel_id ?? previous.remote_panel_id,
       });
     }
-    return [...byId.values()].sort((a, b) => Number(a.id) - Number(b.id));
+    return [...byId.values()].sort((a, b) => Number(b.id === ctx.focusServerId) - Number(a.id === ctx.focusServerId) || Number(a.id) - Number(b.id));
   }
 
   function rawServerById(id) {

@@ -653,8 +653,11 @@ function readStalwartForServer(db, serverId) {
   };
 }
 
-function detectedServices(db, serverId) {
+function detectedServices(db, serverId, inventory) {
   const services = new Map();
+  const providers = new Set(inventory?.providers ?? []);
+  for (const endpoint of inventory?.services ?? []) addDetectedService(services, endpoint);
+  // Older providers remain readable until their own catalog update.
   const knownDocker = {
     privatebin: ['PrivateBin', 8088],
     librespeed: ['LibreSpeed', 8089],
@@ -669,40 +672,47 @@ function detectedServices(db, serverId) {
     }
     for (const row of rows) {
       const pluginId = String(row.plugin_id ?? row.plugin ?? '').trim();
-      if (!pluginId || pluginId === 'caddy-manager') continue;
+      if (!pluginId || pluginId === 'caddy-manager' || providers.has(pluginId)) continue;
+      // Only a successful deployment commits published_port. Failed replacements keep the old port.
+      const published = validPortNumber(row.published_port);
+      const known = knownDocker[pluginId];
+      const name = known?.[0] || prettifyPluginId(pluginId);
+      if (published) {
+        addDetectedService(services, { id: pluginId, name, port: published, source: 'docker' });
+        continue;
+      }
+      if (row.status === 'error') continue;
       const config = safeJsonParse(row.config_json ?? row.config ?? null) || {};
       const ports = collectConfigPorts(config);
       for (const key of ['port', 'host_port', 'hostPort', 'web_port']) {
         const port = validPortNumber(row[key]);
         if (port) ports.add(port);
       }
-      const known = knownDocker[pluginId];
       if (known) {
-        if (ports.has(8080)) ports.delete(8080);
-        ports.add(known[1]);
+        ports.delete(8080);
+        if (!ports.size) ports.add(known[1]);
       }
-      const name = known?.[0] || prettifyPluginId(pluginId);
       for (const port of ports) {
         addDetectedService(services, { id: pluginId, name, port, source: 'docker' });
       }
     }
   }
 
-  if (tableExists(db, 'plugin_adguard_instances')) {
+  if (!providers.has('adguard-home') && tableExists(db, 'plugin_adguard_instances')) {
     try {
       const row = db.prepare('SELECT web_port FROM plugin_adguard_instances WHERE server_id = ?').get(serverId);
       addDetectedService(services, { id: 'adguard-home', name: 'AdGuard Home', port: row?.web_port, source: 'runtime' });
     } catch {
     }
   }
-  if (tableExists(db, 'plugin_midnight_instances')) {
+  if (!providers.has('midnight-protocol') && tableExists(db, 'plugin_midnight_instances')) {
     try {
       const row = db.prepare('SELECT web_port FROM plugin_midnight_instances WHERE server_id = ?').get(serverId);
       addDetectedService(services, { id: 'midnight-protocol', name: 'Midnight Protocol', port: row?.web_port, source: 'runtime' });
     } catch {
     }
   }
-  const stalwart = readStalwartForServer(db, serverId);
+  const stalwart = providers.has('stalwart-mail') ? null : readStalwartForServer(db, serverId);
   if (stalwart) {
     addDetectedService(services, {
       id: 'stalwart-admin',
@@ -1444,7 +1454,7 @@ export function register(ctx) {
           email: row.email || null,
           installed_at: row.installed_at || null,
           routes,
-          detected_services: detectedServices(db, row.id),
+          detected_services: detectedServices(db, row.id, ctx.getLocalEndpoints?.(row.id)),
           stalwart: st && st.mail_host && st.admin_port
             ? {
                 mail_host: st.mail_host,

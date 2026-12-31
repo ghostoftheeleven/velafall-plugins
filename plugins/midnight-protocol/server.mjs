@@ -2496,6 +2496,11 @@ export function register(ctx) {
     return row ? ['dementia-midnight-protocol', ...(row.https_enabled && row.https_mode !== 'caddy' ? ['dementia-midnight-caddy'] : [])] : [];
   });
 
+  ctx.registerLocalEndpoints?.(serverId => {
+    const row = readInstance(serverId);
+    return row ? [{ id: 'midnight-protocol', name: 'Midnight Protocol', port: row.web_port }] : [];
+  });
+
   if (typeof ctx.registerNodeBadges === 'function') {
     ctx.registerNodeBadges((server) => {
       const serverId = Number(server?.id);
