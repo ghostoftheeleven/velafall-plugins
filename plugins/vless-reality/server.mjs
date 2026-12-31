@@ -927,6 +927,7 @@ function generateUuid() {
 }
 
 export function register(ctx) {
+  const nodeTable = ctx.helpers?.nodeTable === 'vpn_nodes' ? 'vpn_nodes' : 'servers';
   const { router, db, asyncHandler, HttpError } = ctx;
 
   function httpError(status, message) {
@@ -936,7 +937,7 @@ export function register(ctx) {
   function loadLocalServer(serverId) {
     const id = Number(serverId);
     if (!Number.isInteger(id) || id <= 0) throw httpError(400, 'Некорректный id сервера');
-    const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(id);
+    const server = db.prepare(`SELECT * FROM ${nodeTable} WHERE id = ?`).get(id);
     if (!server || server.remote_panel_id !== null) throw httpError(404, 'Сервер не найден');
     return server;
   }
@@ -948,7 +949,7 @@ export function register(ctx) {
   function activeLocalVlessNodes() {
     return db.prepare(`
       SELECT id, name, host, status, reality_sni, reality_dest
-      FROM servers
+      FROM ${nodeTable}
       WHERE protocol = 'vless'
         AND remote_panel_id IS NULL
         AND status NOT IN ('uninstalled', 'installing')
@@ -1217,14 +1218,14 @@ export function register(ctx) {
   if (typeof ctx.registerUninstallBlocker === 'function') {
     ctx.registerUninstallBlocker(() => db.prepare(`
       SELECT id AS serverId, name
-      FROM servers
+      FROM ${nodeTable}
       WHERE protocol = 'vless' AND remote_panel_id IS NULL AND status != 'uninstalled'
       ORDER BY id ASC
     `).all().map((row) => ({ serverId: row.serverId, name: row.name })));
   }
 
   ctx.registerAgentServices?.((serverId) => {
-    const row = db.prepare('SELECT protocol, container_name, deployed_port FROM servers WHERE id = ? AND remote_panel_id IS NULL').get(serverId);
+    const row = db.prepare(`SELECT protocol, container_name, deployed_port FROM ${nodeTable} WHERE id = ? AND remote_panel_id IS NULL`).get(serverId);
     return row && row.protocol === 'vless' && row.deployed_port != null && row.container_name ? [row.container_name] : [];
   });
 
@@ -1251,7 +1252,7 @@ export function register(ctx) {
     const nodes = db.prepare(`
       SELECT id, name, host, awg_port AS port, status, reality_sni, reality_dest, xray_transport,
              cdn_enabled, cdn_domain, last_error, remote_panel_id
-      FROM servers
+      FROM ${nodeTable}
       WHERE protocol = 'vless'
       ORDER BY id ASC
     `).all();
@@ -1305,7 +1306,7 @@ export function register(ctx) {
       title: 'VLESS Reality',
       load: async () => {
         const rows = db.prepare(`
-          SELECT status FROM servers
+          SELECT status FROM ${nodeTable}
           WHERE protocol = 'vless'
             AND status IS NOT NULL AND status != 'uninstalled'
         `).all();

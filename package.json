@@ -2,7 +2,24 @@
   "name": "@velafall/plugin-extensions",
   "version": "1.5.1",
   "private": true,
+  "scripts": {
+    "build:modules": "node scripts/build-modules.mjs",
+    "check:modules": "node scripts/build-modules.mjs --check"
+  },
   "type": "module",
-  "files": ["plugins/*/panel/", "plugins/*/worker.sh", "shared/vpn/"],
-  "description": "Typed AmneziaWG and VLESS Reality extensions for Velafall"
+  "files": [
+    "plugins/*/panel/",
+    "plugins/*/worker.sh",
+    "shared/vpn/",
+    "shared/modules/",
+    "contracts/"
+  ],
+  "description": "Typed AmneziaWG and VLESS Reality extensions for Velafall",
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "lucide-react": "1.61.0",
+    "qrcode": "1.5.4",
+    "react": "19.3.1",
+    "tailwindcss": "4.3.5"
+  }
 }

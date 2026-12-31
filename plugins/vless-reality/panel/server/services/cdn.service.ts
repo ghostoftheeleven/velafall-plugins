@@ -72,7 +72,7 @@ function certificateCovers(certPem: string | null, domain: string): boolean {
  */
 export class CdnService {
   private static load(serverId: number): ServerRow {
-    const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as unknown as ServerRow | undefined;
+    const server = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(serverId) as unknown as ServerRow | undefined;
     if (!server) throw new HttpError(404, 'Сервер не найден');
     if (server.remote_panel_id) throw new HttpError(400, 'Недоступно для ноды партнёра');
     if (nodeProtocol(server) !== 'vless') throw new HttpError(400, 'Вход через CDN доступен только для нод VLESS');
@@ -85,7 +85,7 @@ export class CdnService {
 
   private static write(serverId: number, values: CdnValues): void {
     const entries = Object.entries(values) as [CdnColumn, string | number | null | undefined][];
-    db.prepare(`UPDATE servers SET ${entries.map(([key]) => `${key} = ?`).join(', ')} WHERE id = ?`).run(
+    db.prepare(`UPDATE vpn_nodes SET ${entries.map(([key]) => `${key} = ?`).join(', ')} WHERE id = ?`).run(
       ...entries.map(([, value]) => value ?? null),
       serverId
     );
@@ -98,8 +98,8 @@ export class CdnService {
       throw new HttpError(409, 'Это домен панели. Для входа через CDN нужен отдельный поддомен.');
     }
     const used = db.prepare(`
-      SELECT host AS name FROM servers UNION ALL SELECT host FROM bridges
-      UNION ALL SELECT cdn_domain FROM servers WHERE cdn_domain IS NOT NULL AND id != ?
+      SELECT host AS name FROM vpn_nodes UNION ALL SELECT host FROM bridges
+      UNION ALL SELECT cdn_domain FROM vpn_nodes WHERE cdn_domain IS NOT NULL AND id != ?
     `).all(serverId) as { name: string }[];
     if (used.some((row) => String(row.name).toLowerCase().replace(/\.$/, '') === name)) {
       throw new HttpError(409, 'Это имя уже используется нодой, мостом или входом через CDN другой ноды. Выберите отдельный поддомен.');
@@ -362,7 +362,7 @@ export class CdnService {
    */
   static async renewAll(): Promise<void> {
     const due = (db.prepare(`
-      SELECT * FROM servers WHERE protocol = 'vless' AND cdn_enabled = 1 AND cdn_domain IS NOT NULL AND remote_panel_id IS NULL
+      SELECT * FROM vpn_nodes WHERE protocol = 'vless' AND cdn_enabled = 1 AND cdn_domain IS NOT NULL AND remote_panel_id IS NULL
     `).all() as unknown as ServerRow[]).filter((s) => !s.cdn_expires_at || new Date(s.cdn_expires_at).getTime() - Date.now() < RENEW_BEFORE_MS);
     for (const server of due) {
       try {

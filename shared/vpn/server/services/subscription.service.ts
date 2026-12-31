@@ -90,7 +90,7 @@ export class SubscriptionService {
       changed = true;
       db.prepare('UPDATE subscribers SET suspended = ? WHERE id = ?').run(suspended, sub.id);
       const servers = db.prepare(`
-        SELECT DISTINCT c.server_id FROM clients c JOIN servers s ON s.id = c.server_id
+        SELECT DISTINCT c.server_id FROM clients c JOIN vpn_nodes s ON s.id = c.server_id
         WHERE c.subscriber_id = ? AND s.status != 'uninstalled'
       `).all(sub.id) as { server_id: number }[];
       for (const { server_id } of servers) {

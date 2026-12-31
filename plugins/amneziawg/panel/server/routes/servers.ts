@@ -124,7 +124,7 @@ awgServerRoutes.post('/import-amnezia', asyncHandler(async (req, res) => {
       results.push({ key: label, name, status: 'invalid', message: 'В ключе некорректный адрес или SSH-порт сервера' });
       continue;
     }
-    const existing = db.prepare('SELECT id FROM servers WHERE host = ? AND remote_panel_id IS NULL').get(access.host) as any;
+    const existing = db.prepare('SELECT id FROM vpn_nodes WHERE host = ? AND remote_panel_id IS NULL').get(access.host) as any;
     if (existing) {
       results.push({ key: label, name, status: 'exists', serverId: existing.id, message: 'Сервер с этим адресом уже есть в панели' });
       continue;
@@ -162,7 +162,7 @@ awgServerRoutes.post('/import-amnezia', asyncHandler(async (req, res) => {
         importedPeers: scan.adopted?.importedPeers ?? 0,
       });
     } catch (err: any) {
-      db.prepare("UPDATE servers SET last_error = ? WHERE id = ?").run(err.message, id);
+      db.prepare("UPDATE vpn_nodes SET last_error = ? WHERE id = ?").run(err.message, id);
       results.push({ key: label, name, serverId: id, status: 'ssh_error', message: `Сервер добавлен, но подключиться по SSH не удалось: ${err.message}` });
     }
   }
@@ -182,11 +182,11 @@ awgServerRoutes.put('/:id/extra-ports', asyncHandler(async (req, res) => {
   const ports = validateExtraPorts(req.body?.ports, server);
   const previous = server.extra_ports;
 
-  db.prepare('UPDATE servers SET extra_ports = ?, extra_ports_error = NULL WHERE id = ?').run(ports.length ? JSON.stringify(ports) : null, id);
+  db.prepare('UPDATE vpn_nodes SET extra_ports = ?, extra_ports_error = NULL WHERE id = ?').run(ports.length ? JSON.stringify(ports) : null, id);
   if (server.status !== 'uninstalled' && server.status !== 'installing') {
     const result = await ExtraPortsService.apply(id);
     if (!result.success) {
-      db.prepare('UPDATE servers SET extra_ports = ? WHERE id = ?').run(previous, id);
+      db.prepare('UPDATE vpn_nodes SET extra_ports = ? WHERE id = ?').run(previous, id);
       return res.status(502).json({ success: false, error: result.error, server: serializeServer(selectServerWithCounts(id)) });
     }
   }
@@ -226,7 +226,7 @@ awgServerRoutes.post('/:id/upgrade-protocol', asyncHandler(async (req, res) => {
   };
   const columns = paramsToColumns(params);
   ProvisionService.noteAppliedBaseline(server);
-  db.prepare(`UPDATE servers SET ${Object.keys(columns).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
+  db.prepare(`UPDATE vpn_nodes SET ${Object.keys(columns).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
     ...(Object.values(columns) as any[]),
     id
   );
@@ -244,12 +244,12 @@ awgServerRoutes.post('/:id/upgrade-protocol', asyncHandler(async (req, res) => {
     const restore = (k: string): SqlValue => (baseline && k in baseline ? baseline[k] : previous[k]) ?? null;
     const restoreVersion = restore('awg_version') ?? current.awg_version;
     const rolledBack = transaction(() => {
-      const row = db.prepare('SELECT * FROM servers WHERE id = ?').get(id) as ServerRow | undefined;
+      const row = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(id) as ServerRow | undefined;
       if (!row) return false;
       const rowValues = row as unknown as Record<string, SqlValue>;
       // CAS: если параллельный запрос уже перезаписал параметры upgrade, чужую правку откатывать нельзя
       if (keys.some((k) => !sameValue(rowValues[k], columns[k]))) return false;
-      db.prepare(`UPDATE servers SET ${keys.map((k) => `${k} = ?`).join(', ')}, needs_apply = 1 WHERE id = ?`).run(
+      db.prepare(`UPDATE vpn_nodes SET ${keys.map((k) => `${k} = ?`).join(', ')}, needs_apply = 1 WHERE id = ?`).run(
         ...keys.map(restore),
         id
       );

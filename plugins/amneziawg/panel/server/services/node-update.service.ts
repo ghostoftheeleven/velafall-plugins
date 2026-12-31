@@ -1,6 +1,5 @@
+import { NODE_UPDATE } from '../../vpn/scripts.js';
 import { pluginTask } from '../../../services/agent-tasks.js';
-import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { db, getSetting, setSetting, transaction } from '../../../db/index.js';
 import type { NodeUpdateRow, ServerRow } from '../../../db/types.js';
 import { HttpError } from '../../../utils/http.js';
@@ -42,7 +41,7 @@ export class NodeUpdateService {
   static overview() {
     return {
       settings: this.settings(), running: this.running, active_server: this.activeServer,
-      nodes: db.prepare(`SELECT u.*, s.name FROM node_updates u JOIN servers s ON s.id = u.server_id
+      nodes: db.prepare(`SELECT u.*, s.name FROM node_updates u JOIN vpn_nodes s ON s.id = u.server_id
         WHERE s.remote_panel_id IS NULL AND s.managed_by = 'demension' AND (s.protocol IS NULL OR s.protocol = 'awg') ORDER BY s.id`).all(),
     };
   }
@@ -58,7 +57,7 @@ export class NodeUpdateService {
   static async operate(id: number, mode: 'check' | 'update'): Promise<void> {
     await ProvisionService.maintainContainer(id, async () => {
       if (MigrationService.isBackgroundPaused()) throw new HttpError(423, 'Идёт перенос панели');
-      const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(id) as unknown as ServerRow | undefined;
+      const server = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(id) as unknown as ServerRow | undefined;
       if (!this.eligible(server)) throw new HttpError(409, 'Обновление доступно для работающей ноды панели без ожидающих изменений');
       db.prepare('INSERT OR IGNORE INTO node_updates(server_id) VALUES (?)').run(id);
       if (mode === 'update') db.prepare('UPDATE node_updates SET attempted_at = ? WHERE server_id = ?').run(new Date().toISOString(), id);
@@ -74,7 +73,7 @@ export class NodeUpdateService {
             `export AWG_CONTAINER=${shellQuote(server.container_name)}`,
             `export AWG_PORT=${shellQuote(server.awg_port)}`,
             `export AWG_MODE=${shellQuote(mode)}`,
-            fs.readFileSync(fileURLToPath(new URL('../../../scripts/update-awg.sh', import.meta.url)), 'utf8'),
+            NODE_UPDATE,
           ].join('\n');
           result = await SshService.executeCommand(credentials,
             // Remote deadline precedes SSH timeout, so a detached pull cannot replace the container after the queue unlocks.
@@ -106,7 +105,7 @@ export class NodeUpdateService {
           updated ? images[2] : images[1], images[2], available ? 1 : 0, now, updated ? 1 : 0, now,
           updated ? 'updated' : available ? 'available' : 'current', id);
         if (updated) {
-          db.prepare('UPDATE servers SET node_info_at = NULL WHERE id = ?').run(id);
+          db.prepare('UPDATE vpn_nodes SET node_info_at = NULL WHERE id = ?').run(id);
           // Контейнер пересоздан и мог сменить адрес в сети Docker — правила запасных портов применяются заново
           await ProvisionService.reapplyExtraPorts(id);
           EventService.log('info', 'node.updated', `AmneziaWG на ноде «${server.name}» обновлён; все пиры и ключи сохранены`, { kind: 'server', id });
@@ -146,7 +145,7 @@ export class NodeUpdateService {
   }
 
   private static servers(): ServerRow[] {
-    return (db.prepare("SELECT * FROM servers WHERE remote_panel_id IS NULL AND managed_by = 'demension' ORDER BY id").all() as unknown as ServerRow[]).filter((s) => this.eligible(s));
+    return (db.prepare("SELECT * FROM vpn_nodes WHERE remote_panel_id IS NULL AND managed_by = 'demension' ORDER BY id").all() as unknown as ServerRow[]).filter((s) => this.eligible(s));
   }
 
   private static async batch(mode: 'check' | 'update', ids: number[]): Promise<void> {

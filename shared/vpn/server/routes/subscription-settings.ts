@@ -17,7 +17,7 @@ const SUB_NAME_MAX = 64;
 function listServers() {
   return db.prepare(`
     SELECT id, name, host, status, sub_name, sub_order
-    FROM servers ORDER BY sub_order, id
+    FROM vpn_nodes ORDER BY sub_order, id
   `).all();
 }
 
@@ -64,7 +64,7 @@ subscriptionSettingsRouter.put('/', asyncHandler(async (req: AuthenticatedReques
   const settings = transaction(() => {
     const before = readSubscriptionSettings();
     const result = body.settings !== undefined ? updateSubscriptionSettings(body.settings ?? {}) : readSubscriptionSettings();
-    const stmt = db.prepare('UPDATE servers SET sub_name = ?, sub_order = ? WHERE id = ?');
+    const stmt = db.prepare('UPDATE vpn_nodes SET sub_name = ?, sub_order = ? WHERE id = ?');
     for (const u of updates) stmt.run(u.name, u.order, u.id);
     if (directBody !== undefined) missing = updateDirectRouting(directBody).missing;
     recordSettings('appearance', req.user!.username, before, result);

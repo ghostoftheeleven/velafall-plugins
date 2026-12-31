@@ -269,7 +269,7 @@ export class ProbeService {
     }
 
     const rows = db.prepare(`
-      SELECT host FROM servers
+      SELECT host FROM vpn_nodes
       WHERE status != 'uninstalled'
         AND remote_panel_id IS NULL
         AND stub_port IS NOT NULL
@@ -352,10 +352,10 @@ export class ProbeService {
       value = Number(port);
       if (!Number.isInteger(value) || value < 1 || value > 65535) throw new HttpError(400, 'Порт TCP-проверки: число от 1 до 65535');
     }
-    const current = db.prepare('SELECT probe_port FROM servers WHERE id = ?').get(serverId) as { probe_port: number | null } | undefined;
+    const current = db.prepare('SELECT probe_port FROM vpn_nodes WHERE id = ?').get(serverId) as { probe_port: number | null } | undefined;
     if (!current) throw new HttpError(404, 'Сервер не найден');
     if (current.probe_port === value) return;
-    db.prepare('UPDATE servers SET probe_port = ? WHERE id = ?').run(value, serverId);
+    db.prepare('UPDATE vpn_nodes SET probe_port = ? WHERE id = ?').run(value, serverId);
     db.prepare('DELETE FROM probe_results WHERE server_id = ?').run(serverId);
   }
 
@@ -703,7 +703,7 @@ export class ProbeService {
       if (missing.length) errors.push(`нет проверяющих узлов в странах: ${missing.join(', ')}`);
       if (nodeIds.length === 0 && gpCountries.length === 0) throw new Error('для выбранных стран нет проверяющих узлов');
 
-      const servers = db.prepare("SELECT id, name, host, status, probe_port, stub_port, remote_panel_id FROM servers WHERE status != 'uninstalled' AND (protocol IS NULL OR protocol = 'awg') ORDER BY id").all() as unknown as ProbeServerProjection[];
+      const servers = db.prepare("SELECT id, name, host, status, probe_port, stub_port, remote_panel_id FROM vpn_nodes WHERE status != 'uninstalled' AND (protocol IS NULL OR protocol = 'awg') ORDER BY id").all() as unknown as ProbeServerProjection[];
 
       // Ноды проверяются параллельно: ожидание результатов check-host.net (до 150 с) не складывается по числу нод
       const queue = [...servers];

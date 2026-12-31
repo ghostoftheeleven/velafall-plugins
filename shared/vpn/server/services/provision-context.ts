@@ -28,18 +28,18 @@ const BASELINE_COLUMNS = [
 
 /**
  * База отката — колонки порта/подсети/параметров, которые заведомо работают на ноде (последнее успешное применение
- * или состояние без needs_apply перед первой правкой). Хранится в БД (servers.applied_baseline, JSON): в памяти она
+ * или состояние без needs_apply перед первой правкой). Хранится в БД (vpn_profiles.applied_baseline, JSON): в памяти она
  * терялась при перезапуске панели, и откат возвращал в БД значения, которых на ноде никогда не было (инвариант 28).
  */
 export function saveBaseline(server: ServerRow): void {
   const snapshot: Record<string, SqlValue> = {};
   const row = server as unknown as Record<string, SqlValue>;
   for (const key of BASELINE_COLUMNS) snapshot[key] = row[key] ?? null;
-  db.prepare('UPDATE servers SET applied_baseline = ? WHERE id = ?').run(JSON.stringify(snapshot), server.id);
+  db.prepare('UPDATE vpn_nodes SET applied_baseline = ? WHERE id = ?').run(JSON.stringify(snapshot), server.id);
 }
 
 export function loadServer(serverId: number): ServerRow {
-  const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as ServerRow | undefined;
+  const server = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(serverId) as ServerRow | undefined;
   if (!server) throw new HttpError(404, `Сервер #${serverId} не найден`);
   return server;
 }

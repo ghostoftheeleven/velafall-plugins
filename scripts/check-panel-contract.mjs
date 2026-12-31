@@ -14,7 +14,7 @@ const raw = JSON.parse(readFileSync(new URL('../catalog.json', import.meta.url),
 const { plugins } = panel.validateCatalog(raw, true);
 assert.equal(plugins.length, raw.plugins.length);
 assert.deepEqual(PLUGIN_PERMISSIONS.toSorted(), official.PLUGIN_PERMISSIONS.toSorted(), 'Разрешения SDK');
-const runtime = raw.plugins.find(plugin => plugin.kind === 'runtime');
+const runtime = raw.plugins.find(plugin => plugin.kind === 'runtime' && !plugin.runtime?.module);
 assert.ok(runtime, 'Для сверки SDK нужен хотя бы один runtime-плагин');
 for (const sdk_version of [5, 6, 7]) {
   const cases = [undefined, [], ['db', 'db'], ['unknown'], ...PLUGIN_PERMISSIONS.map(key => [key])];

@@ -11,6 +11,7 @@ import { HttpError } from '../../utils/http.js';
 // Existing SDK versions expect these synchronous methods before runtime registration.
 export function compatibilityHelpers() {
   return {
+    nodeTable: 'vpn_nodes',
     paramsFromRow,
     buildClashDirectRules,
     buildSingboxOutbound: XrayService.buildSingboxOutbound.bind(XrayService),
@@ -38,10 +39,10 @@ export function assertExtensionRemovable(id: string, namesOf: (rows: {name: stri
   if (id === 'amneziawg' || id === 'vless-reality') {
     const rows = id === 'amneziawg'
       ? db
-        .prepare("SELECT name FROM servers WHERE (protocol IS NULL OR protocol = 'awg') AND status != 'uninstalled' ORDER BY id LIMIT 5")
+        .prepare("SELECT name FROM vpn_nodes WHERE (protocol IS NULL OR protocol = 'awg') AND (status != 'uninstalled' OR EXISTS (SELECT 1 FROM clients WHERE server_id=vpn_nodes.id)) ORDER BY id LIMIT 5")
         .all() as unknown as { name: string }[]
       : db
-        .prepare("SELECT name FROM servers WHERE protocol = 'vless' AND status != 'uninstalled' ORDER BY id LIMIT 5")
+        .prepare("SELECT name FROM vpn_nodes WHERE protocol = 'vless' AND (status != 'uninstalled' OR EXISTS (SELECT 1 FROM clients WHERE server_id=vpn_nodes.id)) ORDER BY id LIMIT 5")
         .all() as unknown as { name: string }[];
     if (rows.length > 0) {
       const label = id === 'amneziawg' ? 'Сначала удалите ноды AmneziaWG' : 'Сначала удалите ноды VLESS';

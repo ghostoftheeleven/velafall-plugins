@@ -18,7 +18,7 @@ const CHAIN = 'DEMENTIA-PORTS';
 
 export const sha256 = (text: string) => crypto.createHash('sha256').update(text).digest('hex');
 
-/** Запасные порты из колонки servers.extra_ports (JSON); всё некорректное отбрасывается */
+/** Запасные порты из колонки vpn_profiles.extra_ports (JSON); всё некорректное отбрасывается */
 export function parseExtraPorts(value: unknown): number[] {
   let list: unknown = value;
   if (typeof value === 'string') {

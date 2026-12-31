@@ -81,7 +81,7 @@ federationRouter.use(authenticatePartner);
 
 function allowedNode(partner: PartnerRow, nodeId: number): ServerRow {
   const server = db.prepare(`
-    SELECT s.* FROM servers s
+    SELECT s.* FROM vpn_nodes s
     JOIN partner_nodes pn ON pn.server_id = s.id AND pn.partner_id = ?
     WHERE s.id = ? AND s.remote_panel_id IS NULL
   `).get(partner.id, nodeId) as unknown as ServerRow | undefined;
@@ -92,7 +92,7 @@ function allowedNode(partner: PartnerRow, nodeId: number): ServerRow {
 
 function ownPeer(partner: PartnerRow, peerId: number): OwnedPeerRow {
   const client = db.prepare(`
-    SELECT c.*, s.protocol FROM clients c JOIN servers s ON s.id = c.server_id
+    SELECT c.*, s.protocol FROM clients c JOIN vpn_nodes s ON s.id = c.server_id
     WHERE c.id = ? AND c.partner_id = ?
       AND EXISTS (SELECT 1 FROM partner_nodes pn WHERE pn.server_id = c.server_id AND pn.partner_id = c.partner_id)
   `).get(peerId, partner.id) as unknown as OwnedPeerRow | undefined;
@@ -102,7 +102,7 @@ function ownPeer(partner: PartnerRow, peerId: number): OwnedPeerRow {
 }
 
 function syncNode(serverId: number) {
-  const server = db.prepare('SELECT status FROM servers WHERE id = ?').get(serverId) as unknown as Pick<ServerRow, 'status'> | undefined;
+  const server = db.prepare('SELECT status FROM vpn_nodes WHERE id = ?').get(serverId) as unknown as Pick<ServerRow, 'status'> | undefined;
   if (server && server.status !== 'uninstalled') ProvisionService.requestSync(serverId).catch(() => {});
 }
 
@@ -125,7 +125,7 @@ federationRouter.get('/info', (req: PartnerRequest, res) => {
 // GET /nodes — доступные ноды с параметрами для генерации конфигов
 federationRouter.get('/nodes', (req: PartnerRequest, res) => {
   const servers = db.prepare(`
-    SELECT s.* FROM servers s
+    SELECT s.* FROM vpn_nodes s
     JOIN partner_nodes pn ON pn.server_id = s.id AND pn.partner_id = ?
     WHERE s.protocol = 'awg' AND s.remote_panel_id IS NULL
     ORDER BY s.sub_order, s.id
@@ -136,7 +136,7 @@ federationRouter.get('/nodes', (req: PartnerRequest, res) => {
 // GET /peers — клиенты этого партнёра с трафиком и состоянием
 federationRouter.get('/peers', (req: PartnerRequest, res) => {
   const clients = db.prepare(`
-    SELECT c.* FROM clients c JOIN servers s ON s.id = c.server_id
+    SELECT c.* FROM clients c JOIN vpn_nodes s ON s.id = c.server_id
     WHERE c.partner_id = ? AND s.protocol = 'awg' ORDER BY c.id
   `).all(req.partner!.id) as unknown as ClientRow[];
   res.json({ peers: clients.map((c) => PartnerService.peerPayload(c)) });

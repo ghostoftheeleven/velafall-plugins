@@ -50,7 +50,7 @@ export function enqueueSync(ids: number[], actor: string) {
 async function execute(job: number, ids: number[]) {
   let cursor = 0;
   const update = db.prepare('UPDATE sync_items SET state=?,error=? WHERE job_id=? AND server_id=?');
-  const select = db.prepare('SELECT status FROM servers WHERE id=?');
+  const select = db.prepare('SELECT status FROM vpn_nodes WHERE id=?');
   const claim = db.prepare("UPDATE sync_items SET state='running' WHERE job_id=? AND server_id=? AND state='queued'");
   async function worker() {
     while (cursor < ids.length) {

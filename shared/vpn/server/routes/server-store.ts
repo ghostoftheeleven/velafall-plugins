@@ -100,7 +100,7 @@ export function assertEndpointFree(host: string, awgPort: number, protocol: Node
     throw new HttpError(409, `Это проксируемый домен панели. Для ${label} укажите IP или отдельный домен без проксирования Cloudflare.`);
   }
   const duplicate = db.prepare(
-    'SELECT id FROM servers WHERE LOWER(host) = LOWER(?) AND awg_port = ? AND protocol = ? AND remote_panel_id IS NULL AND id != ?'
+    'SELECT id FROM vpn_nodes WHERE LOWER(host) = LOWER(?) AND awg_port = ? AND protocol = ? AND remote_panel_id IS NULL AND id != ?'
   ).get(host, awgPort, protocol, exceptId);
   if (duplicate) throw new HttpError(409, `Сервер ${host} с портом ${label} ${awgPort} уже добавлен в панель`);
   // Запасные порты соседней ноды (UDP) перехватывают трафик на этом порту: основной порт AmneziaWG не должен с ними совпадать
@@ -126,12 +126,12 @@ export async function applyOrRollback(id: number, previous: Record<string, SqlVa
   const baseline = ProvisionService.appliedBaselineOf(id);
   const restore = (k: string): SqlValue => (baseline && k in baseline ? baseline[k] : previous[k]) ?? null;
   const rolledBack = transaction(() => {
-    const row = db.prepare('SELECT * FROM servers WHERE id = ?').get(id) as ServerRow | undefined;
+    const row = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(id) as ServerRow | undefined;
     if (!row) return false;
     const rowValues = row as unknown as Record<string, SqlValue>;
     // Значения успели изменить ещё раз — откатывать чужую правку нельзя
     if (keys.some((k) => !sameValue(rowValues[k], written[k]))) return false;
-    db.prepare(`UPDATE servers SET ${keys.map((k) => `${k} = ?`).join(', ')}, needs_apply = 1 WHERE id = ?`).run(
+    db.prepare(`UPDATE vpn_nodes SET ${keys.map((k) => `${k} = ?`).join(', ')}, needs_apply = 1 WHERE id = ?`).run(
       ...keys.map(restore),
       id
     );
@@ -165,18 +165,17 @@ export function insertServer(s: NewServer): number {
   const columns = protocol === 'vless'
     ? { ...vlessParamsToColumns(generateVlessParamsWithProvider()), container_name: XRAY_CONTAINER, conf_path: XRAY_CONF_PATH }
     : paramsToColumns(AwgService.generateRandomParams());
-  const result = db.prepare(`
-    INSERT INTO servers (
-      name, host, ssh_port, ssh_user, ssh_password, ssh_key,
-      awg_port, subnet, server_public_key, server_private_key, preshared_key, protocol, status,
-      ${Object.keys(columns).join(', ')}
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'uninstalled', ${Object.keys(columns).map(() => '?').join(', ')})
-  `).run(
-    s.name, s.host, s.sshPort, s.sshUser, encryptSecret(s.sshPassword), encryptSecret(s.sshKey),
-    s.awgPort, s.subnet, keyPair.publicKey, keyPair.privateKey, psk, protocol,
-    ...(Object.values(columns) as any[])
-  );
-  return Number(result.lastInsertRowid);
+  return transaction(() => {
+    const { lastInsertRowid } = db.prepare(`INSERT INTO servers
+      (name, host, ssh_port, ssh_user, ssh_password, ssh_key) VALUES (?,?,?,?,?,?)`)
+      .run(s.name, s.host, s.sshPort, s.sshUser, encryptSecret(s.sshPassword), encryptSecret(s.sshKey));
+    db.prepare(`INSERT INTO vpn_profiles (server_id, awg_port, subnet, server_public_key, server_private_key,
+      preshared_key, protocol, ${Object.keys(columns).join(',')})
+      VALUES (?, ?, ?, ?, ?, ?, ?, ${Object.keys(columns).map(() => '?').join(',')})`)
+      .run(lastInsertRowid, s.awgPort, s.subnet, keyPair.publicKey, keyPair.privateKey, psk, protocol,
+        ...Object.values(columns) as (string | number | null)[]);
+    return Number(lastInsertRowid);
+  });
 }
 
 export function selectServerWithCounts(id: number): ServerRow & { client_count: number; active_client_count: number } {
@@ -184,7 +183,7 @@ export function selectServerWithCounts(id: number): ServerRow & { client_count: 
     SELECT s.*,
       (SELECT COUNT(*) FROM clients WHERE server_id = s.id) as client_count,
       (SELECT COUNT(*) FROM clients WHERE server_id = s.id AND enabled = 1) as active_client_count
-    FROM servers s WHERE s.id = ?
+    FROM vpn_nodes s WHERE s.id = ?
   `).get(id) as unknown as ServerRow & { client_count: number; active_client_count: number };
 }
 
@@ -193,7 +192,7 @@ export function listServers() {
     SELECT s.*,
       (SELECT COUNT(*) FROM clients WHERE server_id = s.id) as client_count,
       (SELECT COUNT(*) FROM clients WHERE server_id = s.id AND enabled = 1) as active_client_count
-    FROM servers s
+    FROM vpn_nodes s
     ORDER BY s.id DESC
   `).all() as unknown as Array<ServerRow & { client_count: number; active_client_count: number }>;
   return servers.map(serializeServer);

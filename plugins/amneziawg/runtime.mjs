@@ -461,11 +461,12 @@ function buildAwgDiagnosticsScript() {
 }
 
 export function register(ctx) {
+  const nodeTable = ctx.helpers?.nodeTable === 'vpn_nodes' ? 'vpn_nodes' : 'servers';
   const { router, db, asyncHandler, HttpError, ssh } = ctx;
 
   function tableColumns(table) {
     try {
-      return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((row) => row.name));
+      return new Set(db.prepare(`PRAGMA table_info(${table === 'servers' ? nodeTable : table})`).all().map((row) => row.name));
     } catch {
       return new Set();
     }
@@ -498,7 +499,7 @@ export function register(ctx) {
   function loadLocalAwgServer(serverId) {
     const id = Number(serverId);
     if (!Number.isInteger(id) || id <= 0) throw httpError(400, 'Некорректный id сервера');
-    const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(id);
+    const server = db.prepare(`SELECT * FROM ${nodeTable} WHERE id = ?`).get(id);
     if (!server || (server.protocol || 'awg') !== 'awg') throw httpError(404, 'AmneziaWG-нода не найдена');
     if (server.remote_panel_id !== null && server.remote_panel_id !== undefined) {
       throw httpError(400, 'Диагностика доступна только для локальной ноды');
@@ -611,7 +612,7 @@ export function register(ctx) {
   if (typeof ctx.registerUninstallBlocker === 'function') {
     ctx.registerUninstallBlocker(() => db.prepare(`
       SELECT id AS serverId, name
-      FROM servers
+      FROM ${nodeTable}
       WHERE (protocol IS NULL OR protocol = 'awg')
         AND remote_panel_id IS NULL
         AND status != 'uninstalled'
@@ -620,7 +621,7 @@ export function register(ctx) {
   }
 
   ctx.registerAgentServices?.((serverId) => {
-    const row = db.prepare('SELECT protocol, container_name, deployed_port FROM servers WHERE id = ? AND remote_panel_id IS NULL').get(serverId);
+    const row = db.prepare(`SELECT protocol, container_name, deployed_port FROM ${nodeTable} WHERE id = ? AND remote_panel_id IS NULL`).get(serverId);
     return row && (row.protocol || 'awg') === 'awg' && row.deployed_port != null && row.container_name ? [row.container_name] : [];
   });
 
@@ -649,7 +650,7 @@ export function register(ctx) {
     try {
       const nodes = db.prepare(`
         SELECT id, name, host, awg_port, status, awg_version, last_error
-        FROM servers
+        FROM ${nodeTable}
         WHERE protocol IS NULL OR protocol = 'awg'
         ORDER BY id ASC
       `).all();
@@ -699,7 +700,7 @@ export function register(ctx) {
         SELECT id, name, host, awg_port AS port, status, awg_version,
                jc, jmin, jmax, s1, s2, s3, s4, h1, h2, h3, h4,
                last_error, remote_panel_id
-        FROM servers
+        FROM ${nodeTable}
         WHERE protocol IS NULL OR protocol = 'awg'
         ORDER BY id ASC
       `).all();
@@ -737,7 +738,7 @@ export function register(ctx) {
         const missing = missingCoreColumns({ servers: ['protocol', 'status'] });
         if (missing.length > 0) return { value: '—', detail: 'несовместимая схема БД', tone: 'warn' };
         const rows = db.prepare(`
-          SELECT status FROM servers
+          SELECT status FROM ${nodeTable}
           WHERE (protocol IS NULL OR protocol = 'awg')
             AND status IS NOT NULL AND status != 'uninstalled'
         `).all();

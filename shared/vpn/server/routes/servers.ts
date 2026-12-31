@@ -16,18 +16,15 @@ import { parseExtraPorts } from '../../../services/extra-ports.service.js';
 import { DEFAULT_VLESS_PORT, NODE_PROTOCOLS, NodeProtocol, nodeProtocol } from '../../../utils/vless-params.js';
 import { getServerOr404, getLocalServerOr404, validateName, validateSshUser, validateKey, validatePort } from '../../../routes/server-data.js';
 import { selectServerWithCounts, serializeServer, insertServer, validateNodePort, validateSubnet, applyOrRollback, assertEndpointFree, type SqlValue } from './server-store.js';
-import { awgServerRoutes, initializeAwg, updateAwgParameters, ensureNoAwgParams, randomizeAwg } from '../../amneziawg/routes/servers.js';
-import { vlessServerRoutes, initializeVless, updateVlessParameters, randomizeVless } from '../../vless-reality/routes/servers.js';
+import { initializeAwg, updateAwgParameters, ensureNoAwgParams, randomizeAwg } from '../../amneziawg/routes/servers.js';
+import { initializeVless, updateVlessParameters, randomizeVless } from '../../vless-reality/routes/servers.js';
 
 export const vpnServerRoutes = Router();
-
-vpnServerRoutes.use(awgServerRoutes);
-vpnServerRoutes.use(vlessServerRoutes);
 
 export async function syncSelectedServers(serverIds: number[]) {
   const results: { server_id: number; ok: boolean; error?: string }[] = [];
   for (const id of serverIds) {
-    const row = db.prepare('SELECT id, status FROM servers WHERE id = ?').get(id) as { id: number; status: string } | undefined;
+    const row = db.prepare('SELECT id, status FROM vpn_nodes WHERE id = ?').get(id) as { id: number; status: string } | undefined;
     if (!row) {
       results.push({ server_id: id, ok: false, error: 'Сервер не найден' });
       continue;
@@ -90,7 +87,7 @@ vpnServerRoutes.post('/', (req: AuthenticatedRequest, res) => {
       if (!db.prepare('SELECT 1 FROM hosts WHERE id=? AND revoked_at IS NULL').get(body.agent_host_id)) {
         throw new HttpError(404, 'Агент не найден');
       }
-      db.prepare('UPDATE servers SET host_id=? WHERE id=?').run(body.agent_host_id, created);
+      db.prepare('UPDATE vpn_nodes SET host_id=? WHERE id=?').run(body.agent_host_id, created);
       configureWorker(body.agent_host_id, created, body.agent_plugin_id, true);
     }
     return created;
@@ -189,7 +186,7 @@ vpnServerRoutes.put('/:id', asyncHandler(async (req, res) => {
   const keys = Object.keys(updates);
   if (interfaceChanged) ProvisionService.noteAppliedBaseline(server);
   if (keys.length > 0) {
-    db.prepare(`UPDATE servers SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
+    db.prepare(`UPDATE vpn_nodes SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
       ...(keys.map((k) => updates[k]) as any[]),
       id
     );
@@ -241,7 +238,7 @@ vpnServerRoutes.delete('/:id', asyncHandler(async (req, res) => {
   }
 
   BridgeService.requireNoCascade('server_id', id);
-  db.prepare('DELETE FROM servers WHERE id = ?').run(id);
+  db.prepare('DELETE FROM vpn_nodes WHERE id = ?').run(id);
   await CdnService.forget(server);
   EventService.log('info', 'server.deleted', `Удалена нода «${server.name}»`, { kind: 'server', id });
   res.json({ success: true, message: 'Сервер удален из панели' });
@@ -254,7 +251,7 @@ vpnServerRoutes.post('/:id/randomize-params', asyncHandler(async (req, res) => {
 
   const columns = nodeProtocol(server) === 'vless' ? randomizeVless(server) : randomizeAwg(server);
   ProvisionService.noteAppliedBaseline(server);
-  db.prepare(`UPDATE servers SET ${Object.keys(columns).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
+  db.prepare(`UPDATE vpn_nodes SET ${Object.keys(columns).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(
     ...(Object.values(columns) as any[]),
     id
   );

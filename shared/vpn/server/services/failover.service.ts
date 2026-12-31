@@ -144,8 +144,8 @@ export class FailoverService {
       throw new HttpError(409, 'Это основной домен панели. Для резервного пути нужен отдельный поддомен без проксирования Cloudflare.');
     }
     const used = db.prepare(`
-      SELECT host AS name FROM servers UNION ALL SELECT host FROM bridges
-      UNION ALL SELECT cdn_domain FROM servers WHERE cdn_domain IS NOT NULL
+      SELECT host AS name FROM vpn_nodes UNION ALL SELECT host FROM bridges
+      UNION ALL SELECT cdn_domain FROM vpn_nodes WHERE cdn_domain IS NOT NULL
     `).all() as { name: string }[];
     if (used.some((row) => String(row.name).toLowerCase().replace(/\.$/, '') === name)) {
       throw new HttpError(409, 'Это имя уже используется нодой, мостом или входом через CDN. Выберите отдельный поддомен.');

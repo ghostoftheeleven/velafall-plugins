@@ -1,8 +1,6 @@
+import { BRIDGE_DEPLOY } from '../scripts.js';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import net from 'node:net';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { db, getSetting, transaction } from '../../../db/index.js';
 import type { BridgeLinkRow, BridgeRow, BridgeStateRow, ServerRow } from '../../../db/types.js';
 import { HttpError } from '../../../utils/http.js';
@@ -40,7 +38,6 @@ export {
  * Правила моста генерируются целиком из БД (как конфиг ноды): всё, чего нет в bridge_links, при применении исчезает.
  */
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /** Как часто мост проверяется по SSH (правила на месте, первые в цепочке FORWARD) */
 const HEALTH_INTERVAL_MS = 2 * 60 * 1000;
@@ -86,17 +83,6 @@ const lastHealth = new Map<number, number>();
 
 const queueKey = (bridgeId: number) => `bridge:${bridgeId}`;
 
-function readDeployScript(): string {
-  const candidates = [
-    path.resolve(__dirname, '../../../scripts/deploy-bridge.sh'),
-    path.resolve(process.cwd(), 'src/scripts/deploy-bridge.sh'),
-    path.resolve(process.cwd(), 'dist/scripts/deploy-bridge.sh'),
-  ];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) return fs.readFileSync(candidate, 'utf-8');
-  }
-  throw new Error('Установочный скрипт deploy-bridge.sh не найден');
-}
 
 const TEARDOWN_SCRIPT = [
   'while iptables -t nat -D PREROUTING -m addrtype --dst-type LOCAL -j DEMENTIA-BRIDGE 2>/dev/null; do :; done',
@@ -135,7 +121,7 @@ function credentials(bridge: BridgeRow): SshCredentials {
 function ruleLinks(bridgeId: number): BridgeRuleLink[] {
   return db.prepare(`
     SELECT l.listen_port, s.host, s.awg_port, s.stub_port, s.protocol
-    FROM bridge_links l JOIN servers s ON s.id = l.server_id
+    FROM bridge_links l JOIN vpn_nodes s ON s.id = l.server_id
     WHERE l.bridge_id = ? AND l.cascade_port IS NULL ORDER BY l.listen_port
   `).all(bridgeId) as unknown as BridgeRuleLink[];
 }
@@ -144,7 +130,7 @@ function cascadeLinks(bridgeId: number): CascadeLink[] {
   const rows = db.prepare(`
     SELECT l.server_id, l.listen_port, l.cascade_port, l.cascade_secret, l.cascade_pending, s.host, s.protocol,
       COALESCE(s.deployed_port, s.awg_port) AS vpn_port, s.stub_port
-    FROM bridge_links l JOIN servers s ON s.id = l.server_id
+    FROM bridge_links l JOIN vpn_nodes s ON s.id = l.server_id
     WHERE l.bridge_id = ? AND l.cascade_port IS NOT NULL ORDER BY l.server_id
   `).all(bridgeId) as unknown as CascadeLinkProjection[];
   return rows.map((row) => ({
@@ -182,7 +168,7 @@ const sha256 = (text: string) => crypto.createHash('sha256').update(text).digest
 function recordApplied(id: number, rules: string, failed: Map<number, string> = new Map()): void {
   const message = failed.size
     ? `Каскад XHTTP не применён: ${[...failed].map(([serverId, error]) => {
-      const server = db.prepare('SELECT name FROM servers WHERE id = ?').get(serverId) as { name: string } | undefined;
+      const server = db.prepare('SELECT name FROM vpn_nodes WHERE id = ?').get(serverId) as { name: string } | undefined;
       return `«${server?.name ?? `#${serverId}`}»: ${error}`;
     }).join('; ')}`.slice(0, 500)
     : null;
@@ -212,7 +198,7 @@ export class BridgeService {
         l.cascade_port, l.cascade_pending,
         COALESCE(st.active, 0) AS active, st.reason, st.changed_at
       FROM bridge_links l
-      JOIN servers s ON s.id = l.server_id
+      JOIN vpn_nodes s ON s.id = l.server_id
       LEFT JOIN bridge_state st ON st.server_id = l.server_id AND st.country = ?
       WHERE l.bridge_id = ? ORDER BY s.sub_order, s.id
     `).all(bridge.country, bridge.id) as unknown as Array<
@@ -347,7 +333,7 @@ export class BridgeService {
 
   private static async withNode(serverId: number, action: (creds: SshCredentials) => Promise<void>): Promise<void> {
     await runExclusive(serverId, async () => {
-      const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as unknown as ServerRow | undefined;
+      const server = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(serverId) as unknown as ServerRow | undefined;
       if (!server || server.remote_panel_id) throw new Error('Нужна локальная нода с доступом по SSH');
       await action(ProvisionService.getCredentials(server));
     });
@@ -364,7 +350,7 @@ export class BridgeService {
   private static reservedNodePorts(server: ServerRow, bridgeId: number): Set<number> {
     const reserved = new Set<number>();
     const peers = db.prepare(
-      'SELECT * FROM servers WHERE remote_panel_id IS NULL AND (id = ? OR lower(host) = lower(?))'
+      'SELECT * FROM vpn_nodes WHERE remote_panel_id IS NULL AND (id = ? OR lower(host) = lower(?))'
     ).all(server.id, server.host) as unknown as ServerRow[];
     for (const peer of peers) {
       for (const value of [peer.ssh_port, peer.awg_port, peer.deployed_port, peer.stub_port, peer.cdn_port, ...parseExtraPorts(peer.extra_ports)]) {
@@ -402,7 +388,7 @@ export class BridgeService {
     if (links.length) {
       const command = `${SshService.sudo(creds)}timeout -s TERM -k 30 600 bash -s -- --cascade-dependencies`;
       const message = 'Не удалось установить зависимости каскада на мосту (Docker, conntrack, iproute2). Проверьте доступ к репозиториям и запуск Docker.';
-      const result = await SshService.executeCommand(creds, command, { input: readDeployScript(), timeoutMs: 12 * 60 * 1000 })
+      const result = await SshService.executeCommand(creds, command, { input: BRIDGE_DEPLOY, timeoutMs: 12 * 60 * 1000 })
         .catch((err: unknown) => { throw new Error(message, { cause: err }); });
       if (result.code !== 0) {
         // Причина — в хвосте вывода скрипта (строки с меткой [каскад], затем последние строки apt/dnf): без неё не понять, что сломалось
@@ -446,7 +432,7 @@ export class BridgeService {
         db.prepare("UPDATE bridges SET status = 'installing', last_error = NULL WHERE id = ?").run(id);
         try {
           const rules = rulesFor(loadBridge(id));
-          const script = [`export RULES_B64=${shellQuote(Buffer.from(rules).toString('base64'))}`, readDeployScript()].join('\n');
+          const script = [`export RULES_B64=${shellQuote(Buffer.from(rules).toString('base64'))}`, BRIDGE_DEPLOY].join('\n');
           const creds = credentials(bridge);
           const failed = await this.applyCascades(bridge, creds);
           const result = await SshService.executeCommand(
@@ -570,7 +556,7 @@ export class BridgeService {
     const sni = port === null ? undefined : parseCascadeSni(requestedSni);
     return runExclusive(queueKey(id), async () => {
       const bridge = loadBridge(id);
-      const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as unknown as ServerRow | undefined;
+      const server = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(serverId) as unknown as ServerRow | undefined;
       const link = db.prepare('SELECT * FROM bridge_links WHERE bridge_id = ? AND server_id = ?').get(id, serverId) as unknown as BridgeLinkRow | undefined;
       if (!link || !server) throw new HttpError(404, 'Привязка к ноде не найдена');
       const previous = cascadeLinks(id).find((item) => item.serverId === serverId);
@@ -718,7 +704,7 @@ export class BridgeService {
     const links = db.prepare(`
       SELECT l.bridge_id, l.server_id, l.listen_port, l.cascade_port, b.host AS bridge_host, s.stub_token,
         s.reality_sni, s.reality_dest, s.awg_port
-      FROM bridge_links l JOIN bridges b ON b.id = l.bridge_id JOIN servers s ON s.id = l.server_id
+      FROM bridge_links l JOIN bridges b ON b.id = l.bridge_id JOIN vpn_nodes s ON s.id = l.server_id
       WHERE b.status = 'online' AND l.mode != 'off'
         AND l.cascade_pending = 0 AND (l.cascade_port IS NULL OR b.needs_apply = 0)
         AND COALESCE(s.protocol, 'awg') = ?
@@ -746,7 +732,7 @@ export class BridgeService {
         WHERE bridge_id = ? AND server_id = ? AND listen_port = ? AND cascade_port IS ? AND cascade_pending = 0 AND mode != 'off'
           AND EXISTS (SELECT 1 FROM bridges WHERE id = bridge_id AND host = ? AND status = 'online'
             AND (needs_apply = 0 OR (bridge_links.cascade_port IS NULL AND ? = 'awg')))
-          AND EXISTS (SELECT 1 FROM servers WHERE id = server_id AND awg_port = ? AND COALESCE(protocol, 'awg') = ?
+          AND EXISTS (SELECT 1 FROM vpn_nodes WHERE id = server_id AND awg_port = ? AND COALESCE(protocol, 'awg') = ?
             AND reality_sni IS ? AND reality_dest IS ?)
       `).run(ok ? 1 : 0, new Date().toISOString(), link.bridge_id, link.server_id, link.listen_port, link.cascade_port,
         link.bridge_host, protocol, link.awg_port, protocol, link.reality_sni, link.reality_dest);
@@ -782,7 +768,7 @@ export class BridgeService {
   static evaluate(fromProbe: boolean, now = Date.now()): void {
     const pairs = db.prepare(`
       SELECT DISTINCT l.server_id, b.country, s.status
-      FROM bridge_links l JOIN bridges b ON b.id = l.bridge_id JOIN servers s ON s.id = l.server_id
+      FROM bridge_links l JOIN bridges b ON b.id = l.bridge_id JOIN vpn_nodes s ON s.id = l.server_id
       WHERE l.mode = 'auto'
     `).all() as unknown as AutoPairProjection[];
     if (pairs.length === 0) return;

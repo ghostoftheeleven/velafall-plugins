@@ -51,7 +51,7 @@ function validateClientName(name: unknown): string {
 
 function syncIfInstalled(serverId: number): void {
   // Нода партнёра: изменения передаются панели владельца (status у неё может быть любым)
-  const server = db.prepare('SELECT status FROM servers WHERE id = ?').get(serverId) as { status: string } | undefined;
+  const server = db.prepare('SELECT status FROM vpn_nodes WHERE id = ?').get(serverId) as { status: string } | undefined;
   if (server && server.status !== 'uninstalled') {
     ProvisionService.requestSync(serverId).catch((err) => console.error(`Ошибка синхронизации сервера #${serverId}:`, err));
   }
@@ -71,7 +71,7 @@ clientsRouter.get('/servers/:serverId/clients', (req, res) => {
 // POST create client for server
 clientsRouter.post('/servers/:serverId/clients', asyncHandler(async (req, res) => {
   const serverId = parseId(req.params.serverId);
-  const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as ServerRow | undefined;
+  const server = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(serverId) as ServerRow | undefined;
   if (!server) throw new HttpError(404, 'Сервер не найден');
 
   const rawName = req.body?.name;
@@ -126,7 +126,7 @@ clientsRouter.put('/clients/:id', (req, res) => {
   db.prepare('UPDATE clients SET name = ?, enabled = ? WHERE id = ?').run(newName, newEnabled, id);
   if (newEnabled !== client.enabled) recordAccess(client.server_id, id, newEnabled ? 'enabled' : 'disabled');
   // На ноде партнёра имя видит и владелец, поэтому переименование тоже передаётся ему
-  const remote = Boolean((db.prepare('SELECT remote_panel_id FROM servers WHERE id = ?').get(client.server_id) as Pick<ServerRow, 'remote_panel_id'> | undefined)?.remote_panel_id);
+  const remote = Boolean((db.prepare('SELECT remote_panel_id FROM vpn_nodes WHERE id = ?').get(client.server_id) as Pick<ServerRow, 'remote_panel_id'> | undefined)?.remote_panel_id);
   if (newEnabled !== client.enabled || (remote && newName !== client.name)) syncIfInstalled(client.server_id);
 
   res.json(serializeClient(db.prepare('SELECT * FROM clients WHERE id = ?').get(id)));
@@ -158,7 +158,7 @@ function loadClientWithServer(id: number) {
   if (client.external) {
     throw new HttpError(409, 'Клиент импортирован из существующей установки — его приватный ключ панели неизвестен. Создайте нового клиента, чтобы получить конфигурацию.');
   }
-  const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(client.server_id) as ServerRow | undefined;
+  const server = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(client.server_id) as ServerRow | undefined;
   if (!server) throw new HttpError(404, 'Сервер не найден');
   return { client, server };
 }

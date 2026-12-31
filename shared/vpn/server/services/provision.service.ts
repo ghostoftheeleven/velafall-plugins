@@ -67,7 +67,7 @@ const pendingSync = new Map<number, Promise<OperationResult>>();
 const pendingApply = new Map<number, Promise<OperationResult>>();
 
 function remotePanelOf(serverId: number): number | null {
-  const row = db.prepare('SELECT remote_panel_id FROM servers WHERE id = ?').get(serverId) as RemotePanelIdProjection | undefined;
+  const row = db.prepare('SELECT remote_panel_id FROM vpn_nodes WHERE id = ?').get(serverId) as RemotePanelIdProjection | undefined;
   return row?.remote_panel_id ?? null;
 }
 
@@ -82,7 +82,7 @@ export class ProvisionService extends ProvisionContext {
    */
   static resetInterruptedInstalls(): number {
     const result = db.prepare(`
-      UPDATE servers SET status = 'error', last_error = 'Установка была прервана перезапуском панели. Запустите установку заново.'
+      UPDATE vpn_profiles SET status = 'error', last_error = 'Установка была прервана перезапуском панели. Запустите установку заново.'
       WHERE status = 'installing'
     `).run();
     return Number(result.changes);
@@ -150,7 +150,7 @@ export class ProvisionService extends ProvisionContext {
           : { success: false, error: panel?.last_error || 'Панель партнёра недоступна' };
       });
     }
-    db.prepare('UPDATE servers SET needs_sync = 1 WHERE id = ?').run(serverId);
+    db.prepare('UPDATE vpn_nodes SET needs_sync = 1 WHERE id = ?').run(serverId);
     const existing = pendingSync.get(serverId);
     if (existing) return existing;
 
@@ -170,7 +170,7 @@ export class ProvisionService extends ProvisionContext {
   }
 
   private static async doSync(serverId: number): Promise<OperationResult> {
-    const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as ServerRow | undefined;
+    const server = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(serverId) as ServerRow | undefined;
     if (!server) return { success: false, error: 'Сервер удалён' };
     if (installing.has(serverId) || server.status === 'uninstalled' || server.status === 'installing') {
       return { success: false, error: 'Сервер не установлен' };
@@ -187,7 +187,7 @@ export class ProvisionService extends ProvisionContext {
    */
   static requestApply(serverId: number): Promise<OperationResult> {
     if (remotePanelOf(serverId)) return Promise.resolve({ success: false, error: REMOTE_NODE_ERROR });
-    db.prepare('UPDATE servers SET needs_apply = 1 WHERE id = ?').run(serverId);
+    db.prepare('UPDATE vpn_nodes SET needs_apply = 1 WHERE id = ?').run(serverId);
     // Повторные запросы до начала применения объединяются: doApply читает актуальные параметры из БД
     const existing = pendingApply.get(serverId);
     if (existing) return existing;
@@ -211,7 +211,7 @@ export class ProvisionService extends ProvisionContext {
   }
 
   private static async doApply(serverId: number): Promise<OperationResult> {
-    const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as ServerRow | undefined;
+    const server = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(serverId) as ServerRow | undefined;
     if (!server) return { success: false, error: 'Сервер удалён' };
     if (installing.has(serverId) || server.status === 'uninstalled' || server.status === 'installing') {
       return { success: false, error: 'Сервер не установлен' };
@@ -231,7 +231,7 @@ export class ProvisionService extends ProvisionContext {
 
   /** Значения, к которым откатывать неудачное применение; undefined — неизвестно (тогда откат к значению запроса) */
   static appliedBaselineOf(serverId: number): Record<string, SqlValue> | undefined {
-    const row = db.prepare('SELECT applied_baseline FROM servers WHERE id = ?').get(serverId) as { applied_baseline: string | null } | undefined;
+    const row = db.prepare('SELECT applied_baseline FROM vpn_nodes WHERE id = ?').get(serverId) as { applied_baseline: string | null } | undefined;
     if (!row?.applied_baseline) return undefined;
     try {
       return JSON.parse(row.applied_baseline) as Record<string, SqlValue>;
@@ -301,7 +301,7 @@ export class ProvisionService extends ProvisionContext {
   /** Успешный базовый опрос хоста: SSH работает, системные метрики прочитаны и сохранены */
   private static noteMonitorSuccess(server: ServerRow): void {
     db.prepare(`
-      UPDATE servers
+      UPDATE vpn_nodes
       SET monitor_status = 'online', monitor_fail_count = 0, monitor_error = NULL, last_seen = datetime('now'),
         last_error = CASE WHEN status = 'uninstalled' THEN NULL ELSE last_error END
       WHERE id = ?
@@ -311,11 +311,11 @@ export class ProvisionService extends ProvisionContext {
   /** Неудача базового опроса хоста (безотносительно к тому, какие сервисы на нём установлены) */
   private static noteMonitorFailure(server: ServerRow, message: string, cause?: unknown): void {
     if (cause instanceof HostKeyMismatchError) {
-      db.prepare("UPDATE servers SET monitor_status = 'error', monitor_fail_count = 0, monitor_error = ? WHERE id = ?").run(message, server.id);
+      db.prepare("UPDATE vpn_nodes SET monitor_status = 'error', monitor_fail_count = 0, monitor_error = ? WHERE id = ?").run(message, server.id);
       return;
     }
     db.prepare(`
-      UPDATE servers
+      UPDATE vpn_nodes
       SET monitor_fail_count = monitor_fail_count + 1, monitor_error = ?,
         monitor_status = CASE WHEN monitor_fail_count + 1 >= ? THEN 'offline' ELSE monitor_status END
       WHERE id = ?
@@ -326,11 +326,11 @@ export class ProvisionService extends ProvisionContext {
   private static notePollFailure(server: ServerRow, err: unknown): void {
     const message = errorMessage(err);
     if (err instanceof HostKeyMismatchError) {
-      db.prepare("UPDATE servers SET status = 'error', last_error = ? WHERE id = ?").run(message, server.id);
+      db.prepare("UPDATE vpn_nodes SET status = 'error', last_error = ? WHERE id = ?").run(message, server.id);
       return;
     }
     db.prepare(`
-      UPDATE servers SET fail_count = fail_count + 1, last_error = ?,
+      UPDATE vpn_nodes SET fail_count = fail_count + 1, last_error = ?,
         status = CASE WHEN fail_count + 1 >= ? THEN 'offline' ELSE status END
       WHERE id = ?
     `).run(message, OFFLINE_THRESHOLD, server.id);
@@ -344,7 +344,7 @@ export class ProvisionService extends ProvisionContext {
    * затем — если VPN развёрнут — статистика его интерфейса с накоплением трафика.
    */
   static async fetchServerStats(serverId: number): Promise<void> {
-    const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as ServerRow | undefined;
+    const server = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(serverId) as ServerRow | undefined;
     if (!server || server.remote_panel_id || server.status === 'installing' || installing.has(serverId)) return;
 
     const credentials = this.getCredentials(server);
@@ -378,7 +378,7 @@ export class ProvisionService extends ProvisionContext {
 
       const wasOnline = server.status === 'online';
       db.prepare(`
-        UPDATE servers SET status = 'online', fail_count = 0, last_seen = datetime('now'),
+        UPDATE vpn_nodes SET status = 'online', fail_count = 0, last_seen = datetime('now'),
           last_error = CASE WHEN needs_sync = 0 AND needs_apply = 0 THEN NULL ELSE last_error END
         WHERE id = ?
       `).run(serverId);
@@ -387,7 +387,7 @@ export class ProvisionService extends ProvisionContext {
       const infoAge = server.node_info_at ? Date.now() - Date.parse(server.node_info_at) : Infinity;
       if (useSshMetrics && metrics.ok && !(infoAge < NODE_INFO_TTL_MS)) await this.fetchNodeInfo(server);
 
-      const fresh = db.prepare('SELECT needs_sync, needs_apply FROM servers WHERE id = ?').get(serverId) as ServerNeedsFlagsProjection | undefined;
+      const fresh = db.prepare('SELECT needs_sync, needs_apply FROM vpn_nodes WHERE id = ?').get(serverId) as ServerNeedsFlagsProjection | undefined;
       if (fresh?.needs_apply) {
         this.requestApply(serverId).catch(() => {});
       } else if (fresh?.needs_sync || !wasOnline) {
@@ -416,7 +416,7 @@ export class ProvisionService extends ProvisionContext {
       if (result.code !== 0) return;
       const info = parseNodeInfo(result.stdout);
       db.prepare(`
-        UPDATE servers SET node_awg_go = ?, node_awg_tools = ?, node_image = ?, node_image_created = ?, node_info_at = ?
+        UPDATE vpn_nodes SET node_awg_go = ?, node_awg_tools = ?, node_image = ?, node_image_created = ?, node_info_at = ?
         WHERE id = ?
       `).run(info.awg_go, info.awg_tools, info.image, info.image_created, new Date().toISOString(), server.id);
     } catch {

@@ -208,7 +208,7 @@ function serializeSubscriber(sub: SubscriberRow, usage = SubscriptionService.get
   peers ??= db.prepare(`
     SELECT c.id, c.subscriber_id, c.server_id, c.client_ip, c.enabled, s.name as server_name, s.host
     FROM clients c
-    JOIN servers s ON c.server_id = s.id
+    JOIN vpn_nodes s ON c.server_id = s.id
     WHERE c.subscriber_id = ?
   `).all(sub.id) as unknown as SubscriberPeerPreview[];
 
@@ -268,7 +268,7 @@ function addPeer(subscriberId: number, subscriberName: string, enabled: number, 
 function syncServers(serverIds: Iterable<number>): Promise<unknown> {
   const remote: Promise<unknown>[] = [];
   for (const sId of serverIds) {
-    const server = db.prepare('SELECT status, remote_panel_id FROM servers WHERE id = ?').get(sId) as Pick<ServerRow, 'status' | 'remote_panel_id'> | undefined;
+    const server = db.prepare('SELECT status, remote_panel_id FROM vpn_nodes WHERE id = ?').get(sId) as Pick<ServerRow, 'status' | 'remote_panel_id'> | undefined;
     if (!server) continue;
     if (server.remote_panel_id) {
       remote.push(ProvisionService.requestSync(sId));
@@ -281,7 +281,7 @@ function syncServers(serverIds: Iterable<number>): Promise<unknown> {
 
 function loadServers(ids: number[]): ServerRow[] {
   return ids.map((id) => {
-    const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(id) as ServerRow | undefined;
+    const server = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(id) as ServerRow | undefined;
     if (!server) throw new HttpError(400, `Сервер #${id} не найден`);
     return server;
   });
@@ -296,7 +296,7 @@ subscribersRouter.get('/', (req: AuthenticatedRequest, res) => {
   `).all() as { subscriber_id: number; rx: number; tx: number }[];
   const peers = db.prepare(`
     SELECT c.id, c.subscriber_id, c.server_id, c.client_ip, c.enabled, s.name as server_name, s.host
-    FROM clients c JOIN servers s ON c.server_id = s.id
+    FROM clients c JOIN vpn_nodes s ON c.server_id = s.id
     WHERE c.subscriber_id IS NOT NULL ORDER BY c.id
   `).all() as unknown as SubscriberPeerPreview[];
   const usage = new Map(usageRows.map((row) => [row.subscriber_id, { upload: row.rx, download: row.tx, used: row.rx + row.tx }]));
@@ -538,7 +538,7 @@ subscribersRouter.get('/:id/diagnostics', (req, res) => {
         WHEN s.server_public_key IS NULL THEN 'Нода не настроена'
         WHEN s.protocol = 'vless' AND COALESCE(c.client_uuid, '') = '' THEN 'Нет идентификатора VLESS'
       END AS reason
-    FROM clients c JOIN servers s ON c.server_id=s.id
+    FROM clients c JOIN vpn_nodes s ON c.server_id=s.id
     LEFT JOIN remote_panels r ON r.id=s.remote_panel_id
     WHERE c.subscriber_id=? ORDER BY s.sub_order, s.id
   `).all(id);
@@ -652,7 +652,7 @@ subscribersRouter.put('/:id', asyncHandler(async (req, res) => {
 
     if (name !== subscriber.name) {
       const peers = db.prepare(`
-        SELECT c.id, c.server_id, s.name AS server_name, s.remote_panel_id FROM clients c JOIN servers s ON s.id = c.server_id WHERE c.subscriber_id = ?
+        SELECT c.id, c.server_id, s.name AS server_name, s.remote_panel_id FROM clients c JOIN vpn_nodes s ON s.id = c.server_id WHERE c.subscriber_id = ?
       `).all(subscriberId) as { id: number; server_id: number; server_name: string; remote_panel_id: number | null }[];
       const rename = db.prepare('UPDATE clients SET name = ? WHERE id = ?');
       for (const peer of peers) {
@@ -790,7 +790,7 @@ subscribersRouter.post('/:id/reset-token', asyncHandler(async (req, res) => {
   // сохранил бы доступ к VPN
   const token = newToken();
   const peers = db.prepare(`
-    SELECT c.id, c.server_id, s.remote_panel_id, s.protocol FROM clients c JOIN servers s ON s.id = c.server_id WHERE c.subscriber_id = ?
+    SELECT c.id, c.server_id, s.remote_panel_id, s.protocol FROM clients c JOIN vpn_nodes s ON s.id = c.server_id WHERE c.subscriber_id = ?
   `).all(subscriberId) as { id: number; server_id: number; remote_panel_id: number | null; protocol: string }[];
   transaction(() => {
     db.prepare('UPDATE subscribers SET token = ? WHERE id = ?').run(token, subscriberId);

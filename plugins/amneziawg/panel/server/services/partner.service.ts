@@ -98,7 +98,7 @@ export class PartnerService {
       ids.add(row.server_id);
     }
     for (const id of ids) {
-      const server = db.prepare('SELECT status FROM servers WHERE id = ?').get(id) as unknown as Pick<ServerRow, 'status'> | undefined;
+      const server = db.prepare('SELECT status FROM vpn_nodes WHERE id = ?').get(id) as unknown as Pick<ServerRow, 'status'> | undefined;
       if (server && server.status !== 'uninstalled') ProvisionService.requestSync(id).catch(() => {});
     }
   }

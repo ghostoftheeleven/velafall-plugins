@@ -20,7 +20,7 @@ import { SshService } from '../../../services/ssh.service.js';
  * запись с другим Endpoint.
  *
  * Правила генерируются целиком из БД (`buildPortRules`), применяются через очередь ноды и сверяются по SHA-256
- * (`servers.extra_ports_hash`), как правила моста. Адрес контейнера определяется на ноде при каждом применении:
+ * (`vpn_profiles.extra_ports_hash`), как правила моста. Адрес контейнера определяется на ноде при каждом применении:
  * после перезапуска Docker он может измениться, поэтому фоновая проверка сравнивает его с адресом в правилах.
  */
 
@@ -45,7 +45,7 @@ function errorMessage(err: unknown): string {
  */
 export function extraPortOwner(host: string, port: number, exceptId = 0): { id: number; name: string } | undefined {
   const rows = db.prepare(`
-    SELECT id, name, extra_ports FROM servers
+    SELECT id, name, extra_ports FROM vpn_nodes
     WHERE id != ? AND remote_panel_id IS NULL AND lower(host) = lower(?) AND COALESCE(protocol, 'awg') != 'vless' AND extra_ports IS NOT NULL
   `).all(exceptId, host) as { id: number; name: string; extra_ports: string }[];
   return rows.find((row) => parseExtraPorts(row.extra_ports).includes(port));
@@ -66,7 +66,7 @@ export function validateExtraPorts(input: unknown, server: ExtraPortsServer): nu
     // Заглушка проверки доступности слушает свой порт и по UDP
     if (port === Number(server.stub_port)) throw new HttpError(400, `Порт ${port} занят заглушкой проверки доступности`);
     const other = db.prepare(`
-      SELECT name FROM servers
+      SELECT name FROM vpn_nodes
       WHERE id != ? AND remote_panel_id IS NULL AND lower(host) = lower(?) AND COALESCE(protocol, 'awg') != 'vless' AND awg_port = ?
     `).get(server.id, server.host, port) as { name: string } | undefined;
     if (other) throw new HttpError(400, `Порт ${port} — основной порт ноды «${other.name}» на этом же сервере`);
@@ -115,13 +115,13 @@ export class ExtraPortsService {
    * обновления образа — контейнер пересоздан или перезапущен и мог сменить адрес. Нодам без запасных портов — ничего.
    */
   static async reapplyLocked(serverId: number): Promise<void> {
-    const row = db.prepare('SELECT extra_ports, extra_ports_hash FROM servers WHERE id = ?').get(serverId) as unknown as ExtraPortsColumns | undefined;
+    const row = db.prepare('SELECT extra_ports, extra_ports_hash FROM vpn_nodes WHERE id = ?').get(serverId) as unknown as ExtraPortsColumns | undefined;
     if (!row || (!parseExtraPorts(row.extra_ports).length && !row.extra_ports_hash)) return;
     await this.applyLocked(serverId);
   }
 
   static async applyLocked(serverId: number): Promise<{ success: boolean; error?: string }> {
-    const server = db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as unknown as ServerRow | undefined;
+    const server = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(serverId) as unknown as ServerRow | undefined;
     if (!eligible(server)) return { success: false, error: 'Нода не установлена или не поддерживает запасные порты' };
     const ports = parseExtraPorts(server.extra_ports);
     try {
@@ -139,15 +139,15 @@ export class ExtraPortsService {
       if (ports.length && !new RegExp(`^---PORTS ${ports.length} \\d+\\.\\d+\\.\\d+\\.\\d+$`, 'm').test(result.stdout)) {
         throw new Error('Нода не подтвердила применение правил запасных портов');
       }
-      db.prepare('UPDATE servers SET extra_ports_hash = ?, extra_ports_error = NULL WHERE id = ?').run(ports.length ? sha256(rules) : null, serverId);
+      db.prepare('UPDATE vpn_nodes SET extra_ports_hash = ?, extra_ports_error = NULL WHERE id = ?').run(ports.length ? sha256(rules) : null, serverId);
       lastHealth.set(serverId, Date.now());
       lastFailure.delete(serverId);
       return { success: true };
     } catch (err: unknown) {
       const message = errorMessage(err);
       lastFailure.set(serverId, Date.now());
-      if (ports.length) db.prepare('UPDATE servers SET extra_ports_hash = NULL WHERE id = ?').run(serverId);
-      db.prepare('UPDATE servers SET extra_ports_error = ? WHERE id = ?').run(message.slice(0, 500), serverId);
+      if (ports.length) db.prepare('UPDATE vpn_nodes SET extra_ports_hash = NULL WHERE id = ?').run(serverId);
+      db.prepare('UPDATE vpn_nodes SET extra_ports_error = ? WHERE id = ?').run(message.slice(0, 500), serverId);
       return { success: false, error: message };
     }
   }
@@ -159,7 +159,7 @@ export class ExtraPortsService {
   static async checkAll(): Promise<void> {
     if (MigrationService.isBackgroundPaused()) return;
     const servers = db.prepare(`
-      SELECT * FROM servers
+      SELECT * FROM vpn_nodes
       WHERE remote_panel_id IS NULL AND status = 'online' AND (extra_ports IS NOT NULL OR extra_ports_hash IS NOT NULL)
     `).all() as unknown as ServerRow[];
     for (const server of servers) {
@@ -198,7 +198,7 @@ export class ExtraPortsService {
         // Правила пропали (перезагрузка без systemd, чужой iptables-restore) или контейнер сменил адрес — сбросить отметку,
         // следующая сверка применит заново; до тех пор подписка запасные порты не выдаёт
         if (health.rules !== ports.length || !health.prerouting) {
-          db.prepare('UPDATE servers SET extra_ports_hash = NULL WHERE id = ?').run(server.id);
+          db.prepare('UPDATE vpn_nodes SET extra_ports_hash = NULL WHERE id = ?').run(server.id);
         }
       }).catch(() => {});
     }

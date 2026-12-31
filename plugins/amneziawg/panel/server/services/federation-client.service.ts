@@ -284,7 +284,7 @@ export class FederationClient {
       db.prepare('UPDATE remote_panels SET limits = ? WHERE id = ?').run(JSON.stringify(limits ?? null), panelId);
 
       // 2. Клиенты, ещё не созданные у владельца
-      const servers = db.prepare("SELECT * FROM servers WHERE remote_panel_id = ? AND status != 'uninstalled'").all(panelId) as unknown as ServerRow[];
+      const servers = db.prepare("SELECT * FROM vpn_nodes WHERE remote_panel_id = ? AND status != 'uninstalled'").all(panelId) as unknown as ServerRow[];
       for (const server of servers) {
         const pending = db.prepare(`
           SELECT c.* FROM clients c WHERE c.server_id = ? AND c.remote_peer_id IS NULL
@@ -318,7 +318,7 @@ export class FederationClient {
       const local = db.prepare(`
         SELECT c.*, sub.enabled AS sub_enabled, sub.suspended AS sub_suspended
         FROM clients c
-        JOIN servers s ON s.id = c.server_id
+        JOIN vpn_nodes s ON s.id = c.server_id
         LEFT JOIN subscribers sub ON sub.id = c.subscriber_id
         WHERE s.remote_panel_id = ? AND c.remote_peer_id IS NOT NULL
       `).all(panelId) as unknown as SyncedRemoteClientRow[];
@@ -372,7 +372,7 @@ export class FederationClient {
       db.prepare('UPDATE remote_panels SET status = ?, last_error = ? WHERE id = ?').run(revoked ? 'revoked' : 'error', errorMessage(err), panelId);
       if (revoked) {
         // Доступ отозван: ноды убираются из подписок, клиенты остаются до решения администратора
-        db.prepare("UPDATE servers SET status = 'uninstalled', last_error = ? WHERE remote_panel_id = ?").run(errorMessage(err), panelId);
+        db.prepare("UPDATE vpn_nodes SET status = 'uninstalled', last_error = ? WHERE remote_panel_id = ?").run(errorMessage(err), panelId);
       }
     }
   }
@@ -407,7 +407,7 @@ export class FederationClient {
           problems.push(`нода #${Number.isInteger(remoteId) ? remoteId : '?'}: ${errorMessage(err)}`);
           if (Number.isInteger(remoteId)) {
             seen.add(remoteId);
-            db.prepare("UPDATE servers SET status = 'uninstalled', last_error = ? WHERE remote_panel_id = ? AND remote_node_id = ?").run(
+            db.prepare("UPDATE vpn_nodes SET status = 'uninstalled', last_error = ? WHERE remote_panel_id = ? AND remote_node_id = ?").run(
               `Панель партнёра отдала некорректные данные ноды: ${errorMessage(err)}`.slice(0, 300),
               panel.id,
               remoteId
@@ -418,7 +418,7 @@ export class FederationClient {
         seen.add(node.id);
         const status = node.status === 'uninstalled' || !node.publicKey ? 'uninstalled' : node.status === 'online' ? 'online' : 'offline';
         const columns = paramsToColumns(node.params);
-        const existing = db.prepare('SELECT id FROM servers WHERE remote_panel_id = ? AND remote_node_id = ?').get(panel.id, node.id) as unknown as IdProjection | undefined;
+        const existing = db.prepare('SELECT id FROM vpn_nodes WHERE remote_panel_id = ? AND remote_node_id = ?').get(panel.id, node.id) as unknown as IdProjection | undefined;
         const common: Record<string, SqlValue> = {
           name: node.name,
           host: node.host,
@@ -430,22 +430,25 @@ export class FederationClient {
         };
         const keys = Object.keys(common);
         if (existing) {
-          db.prepare(`UPDATE servers SET ${keys.map((k) => `${k} = ?`).join(', ')}, last_seen = datetime('now') WHERE id = ?`).run(
+          db.prepare(`UPDATE vpn_nodes SET ${keys.map((k) => `${k} = ?`).join(', ')}, last_seen = datetime('now') WHERE id = ?`).run(
             ...keys.map((k) => common[k]),
             existing.id
           );
         } else {
-          db.prepare(`
-            INSERT INTO servers (${keys.join(', ')}, remote_panel_id, remote_node_id, ssh_user, managed_by, last_seen)
-            VALUES (${keys.map(() => '?').join(', ')}, ?, ?, 'partner', 'partner', datetime('now'))
-          `).run(...keys.map((k) => common[k]), panel.id, node.id);
+          const { lastInsertRowid } = db.prepare(`
+            INSERT INTO servers (name, host, remote_panel_id, remote_node_id, ssh_user, last_seen)
+            VALUES (?, ?, ?, ?, 'partner', datetime('now'))
+          `).run(node.name, node.host, panel.id, node.id);
+          const config = keys.filter(k => k !== 'name' && k !== 'host');
+          db.prepare(`INSERT INTO vpn_profiles(server_id, managed_by, ${config.join(',')})
+            VALUES (?, 'partner', ${config.map(() => '?').join(',')})`).run(lastInsertRowid, ...config.map(k=>common[k]));
         }
       }
       // Ноды, которые владелец больше не предоставляет, убираются из подписок
-      const rows = db.prepare('SELECT id, remote_node_id FROM servers WHERE remote_panel_id = ?').all(panel.id) as unknown as RemoteServerReferenceRow[];
+      const rows = db.prepare('SELECT id, remote_node_id FROM vpn_nodes WHERE remote_panel_id = ?').all(panel.id) as unknown as RemoteServerReferenceRow[];
       for (const row of rows) {
         if (!seen.has(row.remote_node_id)) {
-          db.prepare("UPDATE servers SET status = 'uninstalled', last_error = 'Нода больше не предоставляется партнёром' WHERE id = ?").run(row.id);
+          db.prepare("UPDATE vpn_nodes SET status = 'uninstalled', last_error = 'Нода больше не предоставляется партнёром' WHERE id = ?").run(row.id);
         }
       }
     });

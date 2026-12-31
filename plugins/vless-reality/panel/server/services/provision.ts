@@ -111,12 +111,12 @@ export class VlessProvision extends ProvisionContext {
       }
     } catch (err) {
       const message = errorMessage(err);
-      db.prepare("UPDATE servers SET status = 'error', last_error = ? WHERE id = ?").run(message, serverId);
+      db.prepare("UPDATE vpn_nodes SET status = 'error', last_error = ? WHERE id = ?").run(message, serverId);
       log(`\r\n❌ Ошибка: ${message}\r\n`);
       return { success: false, error: message };
     }
 
-    db.prepare("UPDATE servers SET status = 'installing', last_error = NULL WHERE id = ?").run(serverId);
+    db.prepare("UPDATE vpn_nodes SET status = 'installing', last_error = NULL WHERE id = ?").run(serverId);
     log(`=== Запуск установки Xray (VLESS) на ${server.name} (${server.host}) ===\r\n`);
 
     try {
@@ -175,7 +175,7 @@ export class VlessProvision extends ProvisionContext {
       }
 
       db.prepare(`
-        UPDATE servers
+        UPDATE vpn_nodes
         SET status = 'online',
             server_public_key = ?,
             server_private_key = ?,
@@ -218,13 +218,13 @@ export class VlessProvision extends ProvisionContext {
       );
 
       // На ноде ровно то, что в БД: новая база отката
-      saveBaseline(db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as unknown as ServerRow);
+      saveBaseline(db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(serverId) as unknown as ServerRow);
       log('\r\n=== Xray (VLESS) успешно установлен и готов к работе! ===\r\n');
       EventService.log('info', 'server.installed', `Xray (VLESS) установлен на ноде «${server.name}»`, { kind: 'server', id: serverId });
       return { success: true };
     } catch (err) {
       const message = errorMessage(err);
-      db.prepare("UPDATE servers SET status = 'error', last_error = ? WHERE id = ?").run(message, serverId);
+      db.prepare("UPDATE vpn_nodes SET status = 'error', last_error = ? WHERE id = ?").run(message, serverId);
       EventService.log('error', 'server.install_failed', `Не удалось установить Xray на ноду «${server.name}»: ${message}`, { kind: 'server', id: serverId });
       log(`\r\n❌ Ошибка: ${message}\r\n`);
       return { success: false, error: message };
@@ -247,11 +247,11 @@ export class VlessProvision extends ProvisionContext {
       if (result.code !== 0) {
         throw new Error(`Ошибка синхронизации конфигурации: ${result.stderr.trim() || `код ${result.code}`}`);
       }
-      db.prepare('UPDATE servers SET needs_sync = 0, last_peer_sync = CURRENT_TIMESTAMP, last_error = NULL WHERE id = ?').run(serverId);
+      db.prepare('UPDATE vpn_nodes SET needs_sync = 0, last_peer_sync = CURRENT_TIMESTAMP, last_error = NULL WHERE id = ?').run(serverId);
       return { success: true };
     } catch (err) {
       const message = errorMessage(err);
-      db.prepare('UPDATE servers SET last_error = ? WHERE id = ?').run(message, serverId);
+      db.prepare('UPDATE vpn_nodes SET last_error = ? WHERE id = ?').run(message, serverId);
       return { success: false, error: message };
     }
   }
@@ -272,12 +272,12 @@ export class VlessProvision extends ProvisionContext {
       if (result.code !== 0) {
         throw new Error(`Ошибка применения параметров: ${result.stderr.trim() || `код ${result.code}`}`);
       }
-      db.prepare('UPDATE servers SET needs_apply = 0, needs_sync = 0, last_peer_sync = CURRENT_TIMESTAMP, last_error = NULL WHERE id = ?').run(serverId);
+      db.prepare('UPDATE vpn_nodes SET needs_apply = 0, needs_sync = 0, last_peer_sync = CURRENT_TIMESTAMP, last_error = NULL WHERE id = ?').run(serverId);
       saveBaseline(server);
       return { success: true };
     } catch (err) {
       const message = errorMessage(err);
-      db.prepare('UPDATE servers SET last_error = ? WHERE id = ?').run(message, serverId);
+      db.prepare('UPDATE vpn_nodes SET last_error = ? WHERE id = ?').run(message, serverId);
       return { success: false, error: message };
     }
   }
@@ -303,7 +303,7 @@ export class VlessProvision extends ProvisionContext {
     // штатный рестарт контейнера не считается ошибкой ноды. Иначе опрос встаёт в ту же очередь (инвариант 9).
     if (isExclusiveBusy(serverId)) return false;
     const statsOutput = await runExclusive(serverId, async () => {
-      const current = db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as ServerRow | undefined;
+      const current = db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(serverId) as ServerRow | undefined;
       if (!current || current.remote_panel_id || current.deployed_port === null || nodeProtocol(current) !== 'vless') return null;
       let result = await pluginTask(current, 'vless-reality', 'poll', {});
       if (!result) {

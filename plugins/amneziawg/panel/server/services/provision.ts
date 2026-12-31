@@ -184,7 +184,7 @@ export class AmneziaProvision extends ProvisionContext {
     const host = normalizedHostKey(server.host);
     const rows = db.prepare(`
       SELECT id, name, host, awg_port, container_name, conf_path, protocol
-      FROM servers WHERE id != ? AND remote_panel_id IS NULL
+      FROM vpn_nodes WHERE id != ? AND remote_panel_id IS NULL
     `).all(server.id) as unknown as LocalServerConflictRow[];
     const conflict = rows.find((row) => {
       if (normalizedHostKey(row.host) !== host) return false;
@@ -215,7 +215,7 @@ export class AmneziaProvision extends ProvisionContext {
     transaction(() => {
       const assignments = Object.keys(columns).map((k) => `${k} = ?`).join(', ');
       db.prepare(`
-        UPDATE servers SET ${assignments},
+        UPDATE vpn_nodes SET ${assignments},
           awg_port = ?, deployed_port = ?, subnet = ?, server_private_key = ?, server_public_key = ?, preshared_key = ?,
           container_name = ?, iface = ?, conf_path = ?, awg_tool = ?, managed_by = ?,
           status = 'online', needs_sync = 0, needs_apply = 0, fail_count = 0, last_error = NULL, last_seen = datetime('now'), node_info_at = NULL
@@ -228,7 +228,7 @@ export class AmneziaProvision extends ProvisionContext {
       );
 
       // Параметры взяты с ноды и уже записаны в БД: именно они — заведомо рабочая база для отката будущих правок
-      saveBaseline(db.prepare('SELECT * FROM servers WHERE id = ?').get(server.id) as unknown as ServerRow);
+      saveBaseline(db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(server.id) as unknown as ServerRow);
 
       const existing = db.prepare('SELECT client_public_key, client_ip FROM clients WHERE server_id = ?').all(server.id) as unknown as ClientEndpointProjection[];
       const knownKeys = new Set(existing.map((c) => c.client_public_key));
@@ -311,12 +311,12 @@ export class AmneziaProvision extends ProvisionContext {
       replaceContainer = replace;
     } catch (err) {
       const message = errorMessage(err);
-      db.prepare("UPDATE servers SET status = 'error', last_error = ? WHERE id = ?").run(message, serverId);
+      db.prepare("UPDATE vpn_nodes SET status = 'error', last_error = ? WHERE id = ?").run(message, serverId);
       log(`\r\n❌ Ошибка: ${message}\r\n`);
       return { success: false, error: message };
     }
 
-    db.prepare("UPDATE servers SET status = 'installing', last_error = NULL WHERE id = ?").run(serverId);
+    db.prepare("UPDATE vpn_nodes SET status = 'installing', last_error = NULL WHERE id = ?").run(serverId);
     log(`=== Запуск установки AmneziaWG на ${server.name} (${server.host}) ===\r\n`);
 
     try {
@@ -371,7 +371,7 @@ export class AmneziaProvision extends ProvisionContext {
       }
 
       db.prepare(`
-        UPDATE servers
+        UPDATE vpn_nodes
         SET status = 'online',
             server_public_key = ?,
             server_private_key = ?,
@@ -392,14 +392,14 @@ export class AmneziaProvision extends ProvisionContext {
       `).run(pubKey, privKey, psk, PANEL_CONTAINER, PANEL_CONF, serverId);
 
       // После установки на ноде ровно то, что в БД: это новая база для отката неудачных правок
-      saveBaseline(db.prepare('SELECT * FROM servers WHERE id = ?').get(serverId) as unknown as ServerRow);
+      saveBaseline(db.prepare('SELECT * FROM vpn_nodes WHERE id = ?').get(serverId) as unknown as ServerRow);
       await this.reapplyExtraPorts(serverId, log);
       log('\r\n=== AmneziaWG успешно установлен и готов к работе! ===\r\n');
       EventService.log('info', 'server.installed', `AmneziaWG установлен на ноде «${server.name}»`, { kind: 'server', id: serverId });
       return { success: true };
     } catch (err) {
       const message = errorMessage(err);
-      db.prepare("UPDATE servers SET status = 'error', last_error = ? WHERE id = ?").run(message, serverId);
+      db.prepare("UPDATE vpn_nodes SET status = 'error', last_error = ? WHERE id = ?").run(message, serverId);
       EventService.log('error', 'server.install_failed', `Не удалось установить ноду «${server.name}»: ${message}`, { kind: 'server', id: serverId });
       log(`\r\n❌ Ошибка: ${message}\r\n`);
       return { success: false, error: message };
@@ -425,11 +425,11 @@ export class AmneziaProvision extends ProvisionContext {
       if (result.code !== 0) {
         throw new Error(`Ошибка синхронизации конфигурации: ${result.stderr.trim() || `код ${result.code}`}`);
       }
-      db.prepare('UPDATE servers SET needs_sync = 0, last_peer_sync = CURRENT_TIMESTAMP, last_error = NULL WHERE id = ?').run(serverId);
+      db.prepare('UPDATE vpn_nodes SET needs_sync = 0, last_peer_sync = CURRENT_TIMESTAMP, last_error = NULL WHERE id = ?').run(serverId);
       return { success: true };
     } catch (err) {
       const message = errorMessage(err);
-      db.prepare('UPDATE servers SET last_error = ? WHERE id = ?').run(message, serverId);
+      db.prepare('UPDATE vpn_nodes SET last_error = ? WHERE id = ?').run(message, serverId);
       return { success: false, error: message };
     }
   }
@@ -459,14 +459,14 @@ export class AmneziaProvision extends ProvisionContext {
       if (result.code !== 0) {
         throw new Error(`Ошибка применения параметров: ${result.stderr.trim() || `код ${result.code}`}`);
       }
-      db.prepare('UPDATE servers SET needs_apply = 0, needs_sync = 0, last_peer_sync = CURRENT_TIMESTAMP, last_error = NULL WHERE id = ?').run(serverId);
+      db.prepare('UPDATE vpn_nodes SET needs_apply = 0, needs_sync = 0, last_peer_sync = CURRENT_TIMESTAMP, last_error = NULL WHERE id = ?').run(serverId);
       // server прочитан из БД до применения — это и есть параметры, которые теперь заведомо работают на ноде
       saveBaseline(server);
       await this.reapplyExtraPorts(serverId);
       return { success: true };
     } catch (err) {
       const message = errorMessage(err);
-      db.prepare('UPDATE servers SET last_error = ? WHERE id = ?').run(message, serverId);
+      db.prepare('UPDATE vpn_nodes SET last_error = ? WHERE id = ?').run(message, serverId);
       return { success: false, error: message };
     }
   }
@@ -527,7 +527,7 @@ export class AmneziaProvision extends ProvisionContext {
         const detail = result.stderr.trim().split('\n').slice(-3).join(' ').slice(0, 300);
         throw new Error(`Не удалось запустить заглушку проверки: ${detail || `код ${result.code}`}`);
       }
-      db.prepare('UPDATE servers SET stub_port = ?, stub_token = ? WHERE id = ?').run(port, token, serverId);
+      db.prepare('UPDATE vpn_nodes SET stub_port = ?, stub_token = ? WHERE id = ?').run(port, token, serverId);
       return port;
     });
   }
@@ -549,7 +549,7 @@ export class AmneziaProvision extends ProvisionContext {
       if (result.code !== 0) throw new Error(result.stderr.trim() || `код ${result.code}`);
       const parsed = parseStubHits(result.stdout);
       if (!parsed.running) {
-        db.prepare('UPDATE servers SET stub_port = NULL WHERE id = ?').run(serverId);
+        db.prepare('UPDATE vpn_nodes SET stub_port = NULL WHERE id = ?').run(serverId);
         throw new Error('заглушка проверки на ноде не запущена и будет установлена заново');
       }
       return parsed.hits;

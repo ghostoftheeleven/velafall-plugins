@@ -5,7 +5,7 @@ import net from 'node:net';
  * Протокол ноды. `awg` — AmneziaWG (исходный), `vless` — VLESS + Reality (Xray-core) по TCP.
  *
  * Контракт VLESS (общий для сервера, подписок и интерфейса):
- * - порт — `servers.awg_port` (TCP), применённый порт — `deployed_port`, как у AWG;
+ * - порт — `vpn_profiles.awg_port` (TCP), применённый порт — `deployed_port`, как у AWG;
  * - ключи Reality x25519 — `server_private_key`/`server_public_key` в обычном base64 (как у AWG,
  *   генерируются `AwgService.generateKeyPair`); в config.json и ссылки они идут в base64url без `=`
  *   (`toXrayKey`);
@@ -20,7 +20,7 @@ export * from '../../vpn/utils/node-protocol.js';
 
 /** Образ Xray-core для нод VLESS (аналог инварианта 15 для AWG) */
 export const XRAY_IMAGE = 'ghcr.io/xtls/xray-core:latest';
-/** Поля контейнера ноды VLESS (servers.container_name / conf_path) */
+/** Поля контейнера ноды VLESS (vpn_profiles.container_name / conf_path) */
 export const XRAY_CONTAINER = 'dementia-xray';
 export const XRAY_CONF_DIR = '/opt/dementia-xray';
 export const XRAY_CONF_PATH = `${XRAY_CONF_DIR}/config.json`;

@@ -27,8 +27,8 @@ function serializePanel(p: RemotePanelRow) {
   }
   const counts = db.prepare(`
     SELECT
-      (SELECT COUNT(*) FROM servers WHERE remote_panel_id = ? AND status != 'uninstalled') AS nodes,
-      (SELECT COUNT(*) FROM clients c JOIN servers s ON s.id = c.server_id WHERE s.remote_panel_id = ?) AS clients
+      (SELECT COUNT(*) FROM vpn_nodes WHERE remote_panel_id = ? AND status != 'uninstalled') AS nodes,
+      (SELECT COUNT(*) FROM clients c JOIN vpn_nodes s ON s.id = c.server_id WHERE s.remote_panel_id = ?) AS clients
   `).get(p.id, p.id) as unknown as PanelCountsProjection;
   return { ...rest, limits, node_count: counts.nodes, client_count: counts.clients };
 }

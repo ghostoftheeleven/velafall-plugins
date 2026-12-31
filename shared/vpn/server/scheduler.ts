@@ -31,7 +31,7 @@ export function scheduleExtensionTasks(
 
   loop(5_000, 30_000, '[STATS] Ошибка фонового опроса:', async () => {
     const servers = db.prepare(`
-      SELECT id FROM servers
+      SELECT id FROM vpn_nodes
       WHERE status IN ('online', 'offline', 'error', 'uninstalled') AND remote_panel_id IS NULL
     `).all() as { id: number }[];
     // Каждый воркер берёт следующий id до первого await. Больше пяти опросов не запускается.

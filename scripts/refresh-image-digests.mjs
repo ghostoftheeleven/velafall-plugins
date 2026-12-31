@@ -85,7 +85,7 @@ function main() {
   }
 
   if (git('status --porcelain -- catalog.json')) {
-    git('add catalog.json');
+    git('add catalog.json extensions.json');
     const ids = published.join(', ') || 'docker-service';
     git(`commit -q -m "chore(catalog): publish digest refresh (${ids})"`);
     console.log(`каталог-коммит: ${git('rev-parse --short HEAD')}`);

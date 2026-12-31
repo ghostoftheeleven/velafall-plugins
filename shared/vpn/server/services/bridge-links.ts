@@ -51,7 +51,7 @@ export function replaceBridgeLinks(bridge: BridgeRow, links: unknown): BridgeLin
 
     const ids = [...wanted.keys()];
     const marks = ids.map(() => '?').join(',');
-    const rows = db.prepare(`SELECT id, host, awg_port FROM servers WHERE id IN (${marks})`).all(...ids) as unknown as LinkServer[];
+    const rows = db.prepare(`SELECT id, host, awg_port FROM vpn_nodes WHERE id IN (${marks})`).all(...ids) as unknown as LinkServer[];
     const byId = new Map(rows.map(row => [row.id, row]));
     // Проверяем весь запрос до первой записи и в исходном порядке, независимо от порядка строк SQLite.
     const nodes = Array.from(wanted, ([id, mode]) => {
@@ -83,7 +83,7 @@ export function restoreBridgeLinks(id: number, previous: BridgeLinkRow[]): void 
     db.prepare('DELETE FROM bridge_links WHERE bridge_id = ?').run(id);
     const insert = db.prepare(`
       INSERT INTO bridge_links (bridge_id, server_id, listen_port, mode, check_ok, checked_at, cascade_port, cascade_secret, cascade_pending)
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM servers WHERE id = ?)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM vpn_nodes WHERE id = ?)
     `);
     for (const link of previous) {
       insert.run(id, link.server_id, link.listen_port, link.mode, link.check_ok, link.checked_at,

@@ -131,6 +131,7 @@ export function checkCatalog(catalog, previous = []) {
 
   const baseline = new Map(previous.map(plugin => [plugin.id, plugin]));
   const seen = new Set();
+  const revisions = new Map();
   for (const plugin of catalog.plugins) {
     if (!plugin || typeof plugin !== 'object') {
       errors.push('catalog.json: plugin entries must be objects');
@@ -146,6 +147,41 @@ export function checkCatalog(catalog, previous = []) {
     if (baseline.has(plugin.id) && SEMVER_RE.test(plugin.version)) {
       try { checkUpgrade(baseline.get(plugin.id), plugin); }
       catch (error) { errors.push(error.message); }
+    }
+    const pin = plugin.runtime?.worker;
+    if (pin !== undefined) {
+      if (pin?.abi !== 1 || !/^[a-f0-9]{40}$/.test(pin?.commit) || !/^[a-f0-9]{64}$/.test(pin?.sha256)) {
+        errors.push(plugin.id + ': invalid worker pin');
+      } else {
+        artifacts.push({ ref:pin.commit, path:'plugins/'+plugin.id+'/worker.sh',label:plugin.id+'.worker',expectedHash:pin.sha256 });
+      }
+    }
+    const shared = plugin.runtime?.module;
+    if (shared !== undefined) {
+      if (!shared || shared.abi !== 1 || shared.id !== 'vpn' || !SEMVER_RE.test(shared.version) ||
+          plugin.kind !== 'runtime' || !(plugin.sdk_version >= 5) || !Array.isArray(plugin.permissions) ||
+          !['protocols','lifecycle','db','ssh'].every(p=>plugin.permissions.includes(p))) {
+        errors.push(plugin.id + ': invalid shared module');
+      } else {
+        const key = shared.id + '@' + shared.version;
+        const fingerprint = shared.server_sha256 + ':' + shared.client_sha256;
+        const old = baseline.get(plugin.id)?.runtime?.module;
+        if ((revisions.has(key) && revisions.get(key) !== fingerprint) ||
+            (old && old.server_sha256 + ':' + old.client_sha256 !== fingerprint &&
+              compareVersions(shared.version, old.version) <= 0)) {
+          errors.push(plugin.id + ': changed shared module needs a new version');
+        }
+        revisions.set(key,fingerprint);
+        const prefix = 'https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/';
+        const ref = String(shared.server_url).slice(prefix.length,prefix.length+40);
+        for (const kind of ['server','client']) {
+          const path = 'shared/modules/'+shared.id+'/'+kind+'.mjs';
+          const hash = shared[kind+'_sha256'];
+          if (!/^[a-f0-9]{40}$/.test(ref) || shared[kind+'_url'] !== prefix + ref + '/' + path || !/^[a-f0-9]{64}$/.test(hash)) {
+            errors.push(plugin.id + ': invalid shared module source or digest');
+          } else artifacts.push({ref, path, label:plugin.id+'.module.'+kind, expectedHash:hash});
+        }
+      }
     }
     if (plugin.kind === 'docker-service') {
       checkDockerService(plugin, errors);

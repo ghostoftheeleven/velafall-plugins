@@ -35,7 +35,7 @@ function validateNodeIds(value: unknown): number[] {
   const ids = [...new Set(value.map((v) => Number(v)))];
   for (const id of ids) {
     if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, 'Некорректный идентификатор ноды');
-    const server = db.prepare('SELECT remote_panel_id, protocol FROM servers WHERE id = ?').get(id) as unknown as Pick<ServerRow, 'remote_panel_id' | 'protocol'> | undefined;
+    const server = db.prepare('SELECT remote_panel_id, protocol FROM vpn_nodes WHERE id = ?').get(id) as unknown as Pick<ServerRow, 'remote_panel_id' | 'protocol'> | undefined;
     if (!server) throw new HttpError(400, `Нода #${id} не найдена`);
     if (nodeProtocol(server) === 'vless') throw new HttpError(400, 'Нельзя передавать партнёру ноды VLESS');
     if (server.remote_panel_id) throw new HttpError(400, 'Нельзя передавать партнёру чужие (партнёрские) ноды');
@@ -176,7 +176,7 @@ partnersRouter.get('/:id/clients', (req, res) => {
   const clients = db.prepare(`
     SELECT c.id, c.server_id, s.name AS server_name, c.name, c.client_ip, c.enabled, c.owner_blocked,
       c.total_rx, c.total_tx, c.last_handshake, c.created_at
-    FROM clients c JOIN servers s ON s.id = c.server_id
+    FROM clients c JOIN vpn_nodes s ON s.id = c.server_id
     WHERE c.partner_id = ? ORDER BY c.id DESC
   `).all(id) as unknown as PartnerClientProjection[];
   res.json(clients.map((c) => ({ ...c, enabled: Boolean(c.enabled), owner_blocked: Boolean(c.owner_blocked) })));

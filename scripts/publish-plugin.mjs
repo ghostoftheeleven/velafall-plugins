@@ -8,6 +8,7 @@
 //
 // Без --version повышает patch-компонент. Для docker-service плагинов без client.mjs
 // обновляются только версия и changelog.
+import { publishWorkerIndex } from './publish-extensions.mjs';
 import { runtimePath, runtimeUrl } from './lib/runtime.mjs';
 import { readCommitted, sha256 } from './lib/artifacts.mjs';
 import { execFileSync } from 'node:child_process';
@@ -102,6 +103,29 @@ function main() {
     }
   }
   applyPublish(catalog, pluginId, { version, date, changes, pinCommit: head, hashes });
+  if (plugin.runtime && fs.existsSync(path.join(repoRoot,'plugins',pluginId,'worker.sh'))) {
+    const file = 'plugins/' + pluginId + '/worker.sh';
+    const bytes = readCommitted(head, file, repoRoot);
+    if (!bytes.equals(fs.readFileSync(path.join(repoRoot,file)))) throw new Error('Сначала зафиксируйте ' + file);
+    plugin.runtime.worker = { abi: 1, commit: head, sha256: sha256(bytes) };
+  }
+  if (['amneziawg','vless-reality'].includes(pluginId)) {
+    const dir = 'shared/modules/vpn/';
+    const module = JSON.parse(readCommitted(head,dir+'module.json',repoRoot));
+    for (const part of ['server','client']) {
+      const file = dir+part+'.mjs';
+      const committed = readCommitted(head,file,repoRoot);
+      if (!committed.equals(fs.readFileSync(path.join(repoRoot,file)))) throw new Error('Сначала зафиксируйте ' + file);
+      module[part+'_url'] = 'https://raw.githubusercontent.com/ghostoftheeleven/velafall-plugins/'+head+'/'+file;
+      module[part+'_sha256'] = sha256(committed);
+    }
+    const prior = plugin.runtime.module;
+    if (prior && (prior.server_sha256 !== module.server_sha256 || prior.client_sha256 !== module.client_sha256) &&
+        compareVersions(module.version,prior.version) <= 0) throw new Error('Поднимите версию общего модуля VPN');
+    plugin.runtime.module = module;
+    if (!plugin.min_panel_version || compareVersions(plugin.min_panel_version,'0.3.67') < 0) plugin.min_panel_version = '0.3.67';
+  }
+  if (plugin.runtime?.worker) publishWorkerIndex(head, repoRoot);
   fs.writeFileSync(catalogPath, `${JSON.stringify(catalog, null, 2)}\n`);
   console.log(`${pluginId}: опубликована версия ${version} (коммит ${head.slice(0, 12)})`);
 }
